@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>CacheSentry UI QA</title>
+  <style>body { font-family: monospace; padding: 20px; }</style>
+</head>
+<body>
+  <h1>UI QA Harness</h1>
+  <div id="qa-results">RUNNING</div>
+  <iframe id="app-frame" src="../index.html" width="1200" height="800" style="border:1px solid #ccc;"></iframe>
+
+  <script>
+  (function() {
+    var results = [];
+    var errors = [];
+    var frame = document.getElementById('app-frame');
+
+    frame.addEventListener('load', function() {
+      setTimeout(function() {
+        try {
+          var doc = frame.contentDocument;
+          var win = frame.contentWindow;
+
+          // Catch errors from the iframe
+          win.addEventListener('error', function(e) {
+            errors.push('iframe error: ' + e.message);
+          });
+
+          // Test 1: Page loaded with correct title
+          results.push('title=' + doc.title);
+
+          // Test 2: All script globals are available
+          results.push('policies=' + (typeof win.CachePolicies !== 'undefined' ? 'ok' : 'MISSING'));
+          results.push('workloads=' + (typeof win.CacheWorkloads !== 'undefined' ? 'ok' : 'MISSING'));
+          results.push('sim=' + (typeof win.CacheSim !== 'undefined' ? 'ok' : 'MISSING'));
+
+          // Test 3: Workload select is populated
+          var select = doc.getElementById('workload-select');
+          results.push('workload_options=' + select.options.length);
+
+          // Test 4: Theme toggle exists
+          results.push('theme_toggle=' + (doc.getElementById('theme-toggle') ? 'ok' : 'MISSING'));
+
+          // Test 5: Click run simulation
+          doc.getElementById('run-sim').click();
+
+          setTimeout(function() {
+            try {
+              // Test 6: Results section is visible
+              var resultsSection = doc.getElementById('results');
+              results.push('results_visible=' + (!resultsSection.hidden));
+
+              // Test 7: Comparison table has 6 rows
+              var tbody = doc.getElementById('comparison-tbody');
+              results.push('table_rows=' + tbody.children.length);
+
+              // Test 8: Timeline chart has SVG content
+              var timelineSvg = doc.getElementById('timeline-chart');
+              results.push('timeline_children=' + timelineSvg.children.length);
+
+              // Test 9: Heatmap has rows
+              var heatmap = doc.getElementById('heatmap');
+              results.push('heatmap_rows=' + heatmap.children.length);
+
+              // Test 10: Click Compute MRC
+              doc.getElementById('run-mrc').click();
+
+              setTimeout(function() {
+                try {
+                  var mrcSvg = doc.getElementById('mrc-chart');
+                  results.push('mrc_children=' + mrcSvg.children.length);
+
+                  // Test 11: Theme toggle works
+                  var themeBefore = doc.documentElement.getAttribute('data-theme');
+                  doc.getElementById('theme-toggle').click();
+                  var themeAfter = doc.documentElement.getAttribute('data-theme');
+                  results.push('theme_before=' + themeBefore);
+                  results.push('theme_after=' + themeAfter);
+                  results.push('theme_changed=' + (themeBefore !== themeAfter));
+
+                  // Test 12: Switch workload and re-run
+                  select.value = 'fullTableScan';
+                  select.dispatchEvent(new win.Event('change'));
+                  doc.getElementById('run-sim').click();
+
+                  setTimeout(function() {
+                    try {
+                      var tbody2 = doc.getElementById('comparison-tbody');
+                      results.push('table_rows_after_switch=' + tbody2.children.length);
+
+                      // Test 13: Check horizontal overflow in iframe
+                      var docEl = doc.documentElement;
+                      var hasOverflow = docEl.scrollWidth > docEl.clientWidth;
+                      results.push('iframe_overflow=' + hasOverflow);
+                      results.push('iframe_scrollWidth=' + docEl.scrollWidth);
+                      results.push('iframe_clientWidth=' + docEl.clientWidth);
+
+                      // Test 14: Guided demo button exists
+                      results.push('demo_button=' + (doc.getElementById('run-demo') ? 'ok' : 'MISSING'));
+
+                      // Test 15: Export buttons exist
+                      results.push('export_json=' + (doc.getElementById('export-json') ? 'ok' : 'MISSING'));
+                      results.push('export_md=' + (doc.getElementById('export-md') ? 'ok' : 'MISSING'));
+
+                      // Test 16: SIMULATION badge present
+                      var badge = doc.querySelector('.sim-badge');
+                      results.push('sim_badge=' + (badge ? badge.textContent : 'MISSING'));
+
+                      // Test 17: Footer disclaimer present
+                      var footer = doc.querySelector('.app-footer');
+                      results.push('footer_has_disclaimer=' + (footer && footer.textContent.includes('simulation') ? 'ok' : 'MISSING'));
+
+                    } catch (e) {
+                      errors.push('late: ' + e.message);
+                    }
+                    finish();
+                  }, 1500);
+
+                } catch (e) {
+                  errors.push('mrc: ' + e.message);
+                  finish();
+                }
+              }, 1500);
+
+            } catch (e) {
+              errors.push('results: ' + e.message);
+              finish();
+            }
+          }, 1500);
+
+        } catch (e) {
+          errors.push('setup: ' + e.message);
+          finish();
+        }
+      }, 2000);
+    });
+
+    function finish() {
+      var output = {
+        status: errors.length === 0 ? 'PASS' : 'FAIL',
+        errors: errors,
+        results: results,
+        timestamp: new Date().toISOString(),
+      };
+      document.getElementById('qa-results').textContent = JSON.stringify(output, null, 2);
+      document.title = 'UIQA:' + output.status;
+    }
+
+    // Timeout fallback
+    setTimeout(function() {
+      if (document.getElementById('qa-results').textContent === 'RUNNING') {
+        errors.push('TIMEOUT: harness did not complete');
+        finish();
+      }
+    }, 15000);
+  })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,283 @@
+/**
+ * CacheSentry — src/workloads.js
+ * Deterministic workload trace generators with a seeded PRNG.
+ * Zero DOM dependencies. Works in browser and Node.js.
+ *
+ * All traces are deterministic simulations — NOT live telemetry.
+ * Same seed + same parameters always produces the identical key sequence.
+ */
+
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory();
+  } else {
+    root.CacheWorkloads = factory();
+  }
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  // ---------------------------------------------------------------------------
+  // Seeded PRNG — mulberry32 (deterministic, fast, good distribution)
+  // ---------------------------------------------------------------------------
+
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return function () {
+      a |= 0;
+      a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Workload generators
+  // Each returns an array of key strings.
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Zipfian Web API — skewed hot keys.
+   * A small number of keys receive the majority of requests (realistic web workload).
+   * @param {number} seed - PRNG seed
+   * @param {number} n - number of requests
+   * @param {number} keySpace - number of distinct keys
+   * @param {number} alpha - Zipf skewness (0=uniform, 1=typical web, >1=extreme skew)
+   */
+  function zipfian(seed, n, keySpace, alpha) {
+    if (n === undefined) n = 10000;
+    if (alpha === undefined) alpha = 1.0;
+    if (keySpace === undefined) keySpace = 1000;
+    const rand = mulberry32(seed);
+    // Precompute Zipf probabilities using the rejection-inversion method
+    const keys = [];
+    // Build cumulative distribution
+    const cum = new Array(keySpace);
+    let sum = 0;
+    for (let i = 1; i <= keySpace; i++) {
+      sum += 1 / Math.pow(i, alpha);
+      cum[i - 1] = sum;
+    }
+    for (let i = 0; i < keySpace; i++) cum[i] /= sum;
+
+    for (let j = 0; j < n; j++) {
+      const r = rand();
+      // Binary search in cumulative distribution
+      let lo = 0, hi = keySpace - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (cum[mid] < r) lo = mid + 1;
+        else hi = mid;
+      }
+      keys.push('key:' + lo);
+    }
+    return keys;
+  }
+
+  /**
+   * Database Full-Table Scan — scan-pollution stress test.
+   * A sequential scan reads every row once, polluting the cache with
+   * one-time-access keys. LRU collapses here; ARC and S3-FIFO resist.
+   * Interleaves periodic hot-key access to show scan resistance.
+   */
+  function fullTableScan(seed, n, keySpace, hotSetSize, scanInterval) {
+    if (n === undefined) n = 10000;
+    if (keySpace === undefined) keySpace = 5000;
+    if (hotSetSize === undefined) hotSetSize = 50;
+    if (scanInterval === undefined) scanInterval = 500;
+    const rand = mulberry32(seed);
+    const keys = [];
+    let scanPos = 0;
+    for (let i = 0; i < n; i++) {
+      if (i % scanInterval === 0 && i > 0) {
+        // Begin a full-table scan burst: read 200 sequential keys
+        const burstLen = Math.min(200, n - i);
+        for (let j = 0; j < burstLen && i < n; j++, i++) {
+          keys.push('row:' + (scanPos % keySpace));
+          scanPos++;
+        }
+        i--; // adjust for loop increment
+      } else {
+        // Normal operation: 80% hot set, 20% random
+        if (rand() < 0.8) {
+          keys.push('hot:' + Math.floor(rand() * hotSetSize));
+        } else {
+          keys.push('row:' + Math.floor(rand() * keySpace));
+        }
+      }
+    }
+    return keys.slice(0, n);
+  }
+
+  /**
+   * Shifting Hotspot — working-set phase change mid-trace.
+   * First half: hot keys are 0..hotSize. Second half: hot keys shift to a
+   * disjoint range. Policies that adapt (ARC) recover faster than static ones.
+   */
+  function shiftingHotspot(seed, n, keySpace, hotSize) {
+    if (n === undefined) n = 10000;
+    if (keySpace === undefined) keySpace = 2000;
+    if (hotSize === undefined) hotSize = 100;
+    const rand = mulberry32(seed);
+    const keys = [];
+    const midpoint = Math.floor(n / 2);
+    for (let i = 0; i < n; i++) {
+      const phase = i < midpoint ? 0 : 1;
+      const base = phase * Math.floor(keySpace / 2);
+      if (rand() < 0.85) {
+        // Hot key within current phase's hotspot
+        keys.push('k:' + (base + Math.floor(rand() * hotSize)));
+      } else {
+        // Cold key anywhere
+        keys.push('k:' + Math.floor(rand() * keySpace));
+      }
+    }
+    return keys;
+  }
+
+  /**
+   * Thundering Herd / Cache Stampede — TTL expiry burst simulation.
+   * Models a scenario where many keys expire simultaneously and all get
+   * re-requested at once, causing a miss storm. Simulates the request
+   * pattern seen during a stampede event.
+   */
+  function stampede(seed, n, keySpace, hotSize, expiryInterval) {
+    if (n === undefined) n = 10000;
+    if (keySpace === undefined) keySpace = 500;
+    if (hotSize === undefined) hotSize = 80;
+    if (expiryInterval === undefined) expiryInterval = 300;
+    const rand = mulberry32(seed);
+    const keys = [];
+    for (let i = 0; i < n; i++) {
+      const cyclePos = i % expiryInterval;
+      if (cyclePos < hotSize) {
+        // Stampede window: all hot keys requested in rapid succession
+        // (simulating simultaneous TTL expiry + thundering herd)
+        keys.push('hot:' + cyclePos);
+      } else if (rand() < 0.7) {
+        keys.push('hot:' + Math.floor(rand() * hotSize));
+      } else {
+        keys.push('cold:' + Math.floor(rand() * (keySpace - hotSize)));
+      }
+    }
+    return keys;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Custom trace parsing
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Parse a custom trace from pasted text. Supports:
+   *   - One key per line:        "user:42"
+   *   - CSV:                     "user:42,product:99,user:42"
+   *   - Redis-style logs:        "GET user:42" / "GET user:42\nSET product:1"
+   *   - Mixed whitespace/comma separated
+   * Returns an array of key strings.
+   */
+  function parseCustomTrace(text) {
+    if (!text || typeof text !== 'string') return [];
+    const keys = [];
+    const lines = text.split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      // Redis-style: "GET key" or "SET key value" — extract the key (2nd token)
+      const redisMatch = trimmed.match(/^(GET|SET|DEL|INCR|DECR|HGET|HSET)\s+(\S+)/i);
+      if (redisMatch) {
+        keys.push(redisMatch[2]);
+        continue;
+      }
+      // CSV or whitespace-separated tokens on one line
+      const tokens = trimmed.split(/[,\s]+/).filter((t) => t.length > 0);
+      for (const token of tokens) {
+        // Skip common log-level tokens
+        if (/^(GET|SET|DEL|INFO|WARN|ERROR|DEBUG)$/i.test(token)) continue;
+        keys.push(token);
+      }
+    }
+    return keys;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Workload registry
+  // ---------------------------------------------------------------------------
+
+  const workloads = {
+    zipfian: {
+      label: 'Zipfian Web API',
+      description: 'Skewed hot keys — a few keys get most requests (realistic web/API workload). Alpha controls skewness.',
+      params: [
+        { name: 'seed', label: 'Seed', type: 'number', default: 42, min: 1, max: 999999 },
+        { name: 'n', label: 'Requests', type: 'number', default: 10000, min: 100, max: 100000 },
+        { name: 'keySpace', label: 'Key Space', type: 'number', default: 1000, min: 10, max: 100000 },
+        { name: 'alpha', label: 'Skew (α)', type: 'number', default: 1.0, min: 0, max: 3, step: 0.1 },
+      ],
+      generate: function (params) {
+        return zipfian(params.seed || 42, params.n || 10000, params.keySpace || 1000, params.alpha || 1.0);
+      },
+    },
+    fullTableScan: {
+      label: 'Database Full-Table Scan',
+      description: 'Scan-pollution stress test. Periodic sequential scans flush the cache with one-time keys. LRU collapses; ARC and S3-FIFO resist.',
+      params: [
+        { name: 'seed', label: 'Seed', type: 'number', default: 42, min: 1, max: 999999 },
+        { name: 'n', label: 'Requests', type: 'number', default: 10000, min: 100, max: 100000 },
+        { name: 'keySpace', label: 'Total Rows', type: 'number', default: 5000, min: 100, max: 100000 },
+        { name: 'hotSetSize', label: 'Hot Set Size', type: 'number', default: 50, min: 5, max: 5000 },
+        { name: 'scanInterval', label: 'Scan Every', type: 'number', default: 500, min: 50, max: 5000 },
+      ],
+      generate: function (params) {
+        return fullTableScan(params.seed || 42, params.n || 10000, params.keySpace || 5000, params.hotSetSize || 50, params.scanInterval || 500);
+      },
+    },
+    shiftingHotspot: {
+      label: 'Shifting Hotspot',
+      description: 'Working-set phase change mid-trace. Hot keys move to a disjoint range halfway through. Adaptive policies recover faster.',
+      params: [
+        { name: 'seed', label: 'Seed', type: 'number', default: 42, min: 1, max: 999999 },
+        { name: 'n', label: 'Requests', type: 'number', default: 10000, min: 100, max: 100000 },
+        { name: 'keySpace', label: 'Key Space', type: 'number', default: 2000, min: 100, max: 100000 },
+        { name: 'hotSize', label: 'Hot Set Size', type: 'number', default: 100, min: 10, max: 5000 },
+      ],
+      generate: function (params) {
+        return shiftingHotspot(params.seed || 42, params.n || 10000, params.keySpace || 2000, params.hotSize || 100);
+      },
+    },
+    stampede: {
+      label: 'Thundering Herd / Stampede',
+      description: 'TTL expiry burst simulation. All hot keys expire simultaneously and are re-requested in a burst — a cache stampede pattern.',
+      params: [
+        { name: 'seed', label: 'Seed', type: 'number', default: 42, min: 1, max: 999999 },
+        { name: 'n', label: 'Requests', type: 'number', default: 10000, min: 100, max: 100000 },
+        { name: 'keySpace', label: 'Key Space', type: 'number', default: 500, min: 50, max: 10000 },
+        { name: 'hotSize', label: 'Hot Set Size', type: 'number', default: 80, min: 10, max: 1000 },
+        { name: 'expiryInterval', label: 'Expiry Every', type: 'number', default: 300, min: 50, max: 5000 },
+      ],
+      generate: function (params) {
+        return stampede(params.seed || 42, params.n || 10000, params.keySpace || 500, params.hotSize || 80, params.expiryInterval || 300);
+      },
+    },
+    custom: {
+      label: 'Custom Trace (Paste/CSV)',
+      description: 'Paste your own key sequence, CSV, or Redis-style "GET key" logs. Each line or comma-separated token is one cache access.',
+      params: [],
+      generate: function (params) {
+        return parseCustomTrace(params.text || '');
+      },
+    },
+  };
+
+  const workloadNames = Object.keys(workloads);
+
+  return {
+    mulberry32,
+    zipfian,
+    fullTableScan,
+    shiftingHotspot,
+    stampede,
+    parseCustomTrace,
+    workloads,
+    workloadNames,
+  };
+});

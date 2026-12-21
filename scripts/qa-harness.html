@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <title>CacheSentry QA Harness</title>
+  <style>body { font-family: monospace; padding: 20px; }</style>
+</head>
+<body>
+  <h1>QA Harness</h1>
+  <div id="qa-results">RUNNING</div>
+
+  <!-- Load the actual app scripts -->
+  <script src="../src/policies.js"></script>
+  <script src="../src/workloads.js"></script>
+  <script src="../src/simulate.js"></script>
+
+  <script>
+  (function() {
+    var results = [];
+    var errors = [];
+
+    window.addEventListener('error', function(e) {
+      errors.push('window.error: ' + e.message);
+    });
+
+    try {
+      // Test 1: All policies can be created
+      results.push('policies_registered=' + CachePolicies.policyNames.length);
+
+      // Test 2: Run simulation on each workload
+      var workloads = ['zipfian', 'fullTableScan', 'shiftingHotspot', 'stampede'];
+      workloads.forEach(function(wn) {
+        try {
+          var trace = CacheWorkloads.workloads[wn].generate({ seed: 42, n: 2000 });
+          var simResults = CacheSim.runAll(CachePolicies.policyNames, 100, trace);
+          results.push(wn + '_policies=' + simResults.length);
+          results.push(wn + '_trace_len=' + trace.length);
+          simResults.forEach(function(r) {
+            if (r.hits + r.misses !== r.totalAccesses) {
+              errors.push(wn + '/' + r.policy + ': hits+misses != total');
+            }
+            if (r.hitRate < 0 || r.hitRate > 1) {
+              errors.push(wn + '/' + r.policy + ': hitRate out of bounds: ' + r.hitRate);
+            }
+          });
+        } catch (e) {
+          errors.push(wn + ': ' + e.message);
+        }
+      });
+
+      // Test 3: MRC computation
+      try {
+        var trace = CacheWorkloads.zipfian(42, 2000, 500, 1.0);
+        var mrcs = CacheSim.computeAllMRCs(CachePolicies.policyNames, trace, [10, 50, 100, 200]);
+        Object.keys(mrcs).forEach(function(policy) {
+          results.push('mrc_' + policy + '_points=' + mrcs[policy].length);
+          // Check monotonicity
+          for (var i = 1; i < mrcs[policy].length; i++) {
+            if (mrcs[policy][i].hitRate < mrcs[policy][i-1].hitRate - 1e-9) {
+              errors.push('MRC not monotonic for ' + policy + ' at index ' + i);
+            }
+          }
+        });
+      } catch (e) {
+        errors.push('MRC: ' + e.message);
+      }
+
+      // Test 4: Custom trace parsing
+      try {
+        var custom = CacheWorkloads.parseCustomTrace('GET user:1\nGET user:2\nuser:1,user:2');
+        results.push('custom_trace_len=' + custom.length);
+        if (custom.length !== 4) errors.push('custom trace: expected 4, got ' + custom.length);
+      } catch (e) {
+        errors.push('custom: ' + e.message);
+      }
+
+      // Test 5: ARC ghost hits on scan workload
+      try {
+        var scanTrace = CacheWorkloads.fullTableScan(42, 3000, 3000, 50, 200);
+        var arcResult = CacheSim.runPolicy('ARC', 50, scanTrace);
+        var lruResult = CacheSim.runPolicy('LRU', 50, scanTrace);
+        results.push('scan_arc_hitrate=' + arcResult.hitRate.toFixed(4));
+        results.push('scan_lru_hitrate=' + lruResult.hitRate.toFixed(4));
+        results.push('scan_arc_ghost=' + arcResult.ghostHits);
+        if (arcResult.hitRate <= lruResult.hitRate) {
+          errors.push('ARC should beat LRU on scan: ARC=' + arcResult.hitRate + ' LRU=' + lruResult.hitRate);
+        }
+        if (arcResult.ghostHits === 0) {
+          errors.push('ARC should have ghost hits on scan workload');
+        }
+      } catch (e) {
+        errors.push('scan test: ' + e.message);
+      }
+
+      // Test 6: S3-FIFO ghost hits
+      try {
+        var s3Result = CacheSim.runPolicy('S3-FIFO', 50, scanTrace);
+        results.push('scan_s3fifo_hitrate=' + s3Result.hitRate.toFixed(4));
+        results.push('scan_s3fifo_ghost=' + s3Result.ghostHits);
+        if (s3Result.ghostHits === 0) {
+          errors.push('S3-FIFO should have ghost hits on scan workload');
+        }
+      } catch (e) {
+        errors.push('s3fifo test: ' + e.message);
+      }
+
+      // Test 7: Determinism check
+      try {
+        var t1 = CacheWorkloads.zipfian(42, 500, 100, 1.0);
+        var t2 = CacheWorkloads.zipfian(42, 500, 100, 1.0);
+        if (JSON.stringify(t1) !== JSON.stringify(t2)) {
+          errors.push('zipfian not deterministic');
+        }
+        results.push('determinism=ok');
+      } catch (e) {
+        errors.push('determinism: ' + e.message);
+      }
+
+    } catch (e) {
+      errors.push('fatal: ' + e.message);
+    }
+
+    var output = {
+      status: errors.length === 0 ? 'PASS' : 'FAIL',
+      errors: errors,
+      results: results,
+      timestamp: new Date().toISOString(),
+    };
+
+    document.getElementById('qa-results').textContent = JSON.stringify(output, null, 2);
+    document.title = 'QA:' + output.status;
+  })();
+  </script>
+</body>
+</html>

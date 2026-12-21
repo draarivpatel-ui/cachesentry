@@ -1,0 +1,678 @@
+/**
+ * CacheSentry — src/policies.js
+ * Six deterministic cache eviction engines in pure vanilla JS.
+ * Zero DOM dependencies. Works in browser and Node.js.
+ *
+ * Every policy exposes the same interface:
+ *   const cache = Policy.create(capacity, options?)
+ *   const result = cache.access(key)  // { hit: boolean, evicted: string|null }
+ *   const stats  = cache.getStats()   // policy-specific + common counters
+ *   cache.reset()
+ *
+ * All policies are fully deterministic: same key sequence + same capacity
+ * always produces the same hit/miss/eviction outcome.
+ */
+
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory();
+  } else {
+    root.CachePolicies = factory();
+  }
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  // ---------------------------------------------------------------------------
+  // Shared helpers
+  // ---------------------------------------------------------------------------
+
+  function makeBaseStats() {
+    return {
+      accesses: 0,
+      hits: 0,
+      misses: 0,
+      evictions: 0,
+      ghostHits: 0,
+      capacity: 0,
+      size: 0,
+    };
+  }
+
+  function hitRate(stats) {
+    if (stats.accesses === 0) return 0;
+    return stats.hits / stats.accesses;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 1. LRU — Least Recently Used
+  //    Evicts the key whose last access is oldest. Uses a Map (insertion-ordered)
+  //    where we delete+re-set on each access to move the key to the "most recent" end.
+  // ---------------------------------------------------------------------------
+
+  function createLRU(capacity) {
+    if (capacity <= 0) throw new Error('Capacity must be > 0');
+    const map = new Map(); // key -> value; iteration order = LRU order (oldest first)
+    const stats = makeBaseStats();
+    stats.capacity = capacity;
+
+    function access(key) {
+      stats.accesses++;
+      if (map.has(key)) {
+        stats.hits++;
+        // Move to most-recently-used end
+        const v = map.get(key);
+        map.delete(key);
+        map.set(key, v);
+        stats.size = map.size;
+        return { hit: true, evicted: null };
+      }
+      stats.misses++;
+      let evicted = null;
+      if (map.size >= capacity) {
+        const oldestKey = map.keys().next().value;
+        map.delete(oldestKey);
+        evicted = oldestKey;
+        stats.evictions++;
+      }
+      map.set(key, true);
+      stats.size = map.size;
+      return { hit: false, evicted };
+    }
+
+    function getStats() {
+      return Object.assign({}, stats, { hitRate: hitRate(stats), size: map.size });
+    }
+
+    function reset() {
+      map.clear();
+      const fresh = makeBaseStats();
+      fresh.capacity = capacity;
+      Object.keys(fresh).forEach((k) => { stats[k] = fresh[k]; });
+    }
+
+    function keys() { return Array.from(map.keys()); }
+
+    return { access, getStats, reset, keys, name: 'LRU' };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 2. LFU — Least Frequently Used (with deterministic tie-breaking)
+  //    Evicts the key with the lowest access frequency. Ties broken by
+  //    least-recently-used among the tied keys (deterministic).
+  // ---------------------------------------------------------------------------
+
+  function createLFU(capacity) {
+    if (capacity <= 0) throw new Error('Capacity must be > 0');
+    // freq: key -> count; recency: key -> monotonically increasing timestamp
+    const freq = new Map();
+    const recency = new Map();
+    let clock = 0;
+    const stats = makeBaseStats();
+    stats.capacity = capacity;
+
+    function access(key) {
+      stats.accesses++;
+      clock++;
+      if (freq.has(key)) {
+        stats.hits++;
+        freq.set(key, freq.get(key) + 1);
+        recency.set(key, clock);
+        stats.size = freq.size;
+        return { hit: true, evicted: null };
+      }
+      stats.misses++;
+      let evicted = null;
+      if (freq.size >= capacity) {
+        // Find min frequency; among ties, the one with oldest recency
+        let minFreq = Infinity;
+        let candidate = null;
+        let oldestRecency = Infinity;
+        for (const [k, f] of freq) {
+          if (f < minFreq) {
+            minFreq = f;
+            candidate = k;
+            oldestRecency = recency.get(k);
+          } else if (f === minFreq) {
+            const r = recency.get(k);
+            if (r < oldestRecency) {
+              oldestRecency = r;
+              candidate = k;
+            }
+          }
+        }
+        if (candidate !== null) {
+          freq.delete(candidate);
+          recency.delete(candidate);
+          evicted = candidate;
+          stats.evictions++;
+        }
+      }
+      freq.set(key, 1);
+      recency.set(key, clock);
+      stats.size = freq.size;
+      return { hit: false, evicted };
+    }
+
+    function getStats() {
+      return Object.assign({}, stats, { hitRate: hitRate(stats), size: freq.size });
+    }
+
+    function reset() {
+      freq.clear();
+      recency.clear();
+      clock = 0;
+      const fresh = makeBaseStats();
+      fresh.capacity = capacity;
+      Object.keys(fresh).forEach((k) => { stats[k] = fresh[k]; });
+    }
+
+    function keys() { return Array.from(freq.keys()); }
+
+    return { access, getStats, reset, keys, name: 'LFU' };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3. FIFO — First In First Out
+  //    Evicts the key that was inserted earliest, regardless of access pattern.
+  // ---------------------------------------------------------------------------
+
+  function createFIFO(capacity) {
+    if (capacity <= 0) throw new Error('Capacity must be > 0');
+    const queue = [];       // insertion order
+    const inCache = new Set();
+    const stats = makeBaseStats();
+    stats.capacity = capacity;
+
+    function access(key) {
+      stats.accesses++;
+      if (inCache.has(key)) {
+        stats.hits++;
+        stats.size = inCache.size;
+        return { hit: true, evicted: null };
+      }
+      stats.misses++;
+      let evicted = null;
+      if (inCache.size >= capacity) {
+        evicted = queue.shift();
+        inCache.delete(evicted);
+        stats.evictions++;
+      }
+      queue.push(key);
+      inCache.add(key);
+      stats.size = inCache.size;
+      return { hit: false, evicted };
+    }
+
+    function getStats() {
+      return Object.assign({}, stats, { hitRate: hitRate(stats), size: inCache.size });
+    }
+
+    function reset() {
+      queue.length = 0;
+      inCache.clear();
+      const fresh = makeBaseStats();
+      fresh.capacity = capacity;
+      Object.keys(fresh).forEach((k) => { stats[k] = fresh[k]; });
+    }
+
+    function keys() { return Array.from(queue); }
+
+    return { access, getStats, reset, keys, name: 'FIFO' };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 4. CLOCK — Second-Chance approximation of LRU
+  //    Circular buffer with a "referenced" bit. On eviction, the hand sweeps:
+  //    if bit=1, clear it and advance (second chance); if bit=0, evict.
+  // ---------------------------------------------------------------------------
+
+  function createCLOCK(capacity) {
+    if (capacity <= 0) throw new Error('Capacity must be > 0');
+    const slots = new Array(capacity).fill(null); // each: { key, ref } or null
+    const index = new Map(); // key -> slot position
+    let hand = 0;
+    const stats = makeBaseStats();
+    stats.capacity = capacity;
+
+    function access(key) {
+      stats.accesses++;
+      if (index.has(key)) {
+        stats.hits++;
+        const pos = index.get(key);
+        slots[pos].ref = 1; // give a second chance
+        stats.size = index.size;
+        return { hit: true, evicted: null };
+      }
+      stats.misses++;
+      let evicted = null;
+      if (index.size >= capacity) {
+        // Sweep the hand until we find a slot with ref=0
+        while (true) {
+          const slot = slots[hand];
+          if (slot === null) break; // shouldn't happen when full, safety
+          if (slot.ref === 1) {
+            slot.ref = 0;
+            hand = (hand + 1) % capacity;
+          } else {
+            // Evict this one
+            evicted = slot.key;
+            index.delete(slot.key);
+            slots[hand] = { key, ref: 1 };
+            index.set(key, hand);
+            hand = (hand + 1) % capacity;
+            stats.evictions++;
+            break;
+          }
+        }
+      } else {
+        // Find a free slot
+        while (slots[hand] !== null) {
+          hand = (hand + 1) % capacity;
+        }
+        slots[hand] = { key, ref: 1 };
+        index.set(key, hand);
+        hand = (hand + 1) % capacity;
+      }
+      stats.size = index.size;
+      return { hit: false, evicted };
+    }
+
+    function getStats() {
+      return Object.assign({}, stats, { hitRate: hitRate(stats), size: index.size });
+    }
+
+    function reset() {
+      slots.fill(null);
+      index.clear();
+      hand = 0;
+      const fresh = makeBaseStats();
+      fresh.capacity = capacity;
+      Object.keys(fresh).forEach((k) => { stats[k] = fresh[k]; });
+    }
+
+    function keys() { return Array.from(index.keys()); }
+
+    return { access, getStats, reset, keys, name: 'CLOCK' };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 5. ARC — Adaptive Replacement Cache
+  //    Four lists: T1 (recent, first-seen), T2 (frequent, seen 2+ times),
+  //    B1 (ghost of T1 evictions), B2 (ghost of T2 evictions).
+  //    Adaptive parameter p balances recency vs frequency.
+  //    Based on: Megiddo & Modha, "ARC: A Self-Tuning, Low Overhead Replacement Cache" (FAST 2003)
+  // ---------------------------------------------------------------------------
+
+  function createARC(capacity) {
+    if (capacity <= 0) throw new Error('Capacity must be > 0');
+    const T1 = new Map(); // key -> true; recency-ordered (oldest first)
+    const T2 = new Map(); // key -> true; recency-ordered
+    const B1 = new Map(); // ghost keys evicted from T1
+    const B2 = new Map(); // ghost keys evicted from T2
+    let p = 0;            // adaptive target size for T1 (0..capacity)
+    const stats = makeBaseStats();
+    stats.capacity = capacity;
+    stats.p = 0;
+
+    function t1t2Size() { return T1.size + T2.size; }
+
+    function moveToMRU(map, key) {
+      const v = map.get(key);
+      map.delete(key);
+      map.set(key, v);
+    }
+
+    function replace(fromB2) {
+      // Evict from T1 or T2 based on p
+      if (T1.size > 0 && (T1.size > p || (fromB2 && T1.size === p))) {
+        const oldest = T1.keys().next().value;
+        T1.delete(oldest);
+        B1.set(oldest, true);
+        // Trim B1
+        while (B1.size > capacity) {
+          const k = B1.keys().next().value;
+          B1.delete(k);
+        }
+        stats.evictions++;
+        return oldest;
+      } else if (T2.size > 0) {
+        const oldest = T2.keys().next().value;
+        T2.delete(oldest);
+        B2.set(oldest, true);
+        while (B2.size > capacity) {
+          const k = B2.keys().next().value;
+          B2.delete(k);
+        }
+        stats.evictions++;
+        return oldest;
+      }
+      // Fallback: evict from T1 if T2 empty
+      if (T1.size > 0) {
+        const oldest = T1.keys().next().value;
+        T1.delete(oldest);
+        B1.set(oldest, true);
+        stats.evictions++;
+        return oldest;
+      }
+      return null;
+    }
+
+    function access(key) {
+      stats.accesses++;
+
+      // Case I: key in T1 or T2 → cache hit
+      if (T1.has(key)) {
+        stats.hits++;
+        T1.delete(key);
+        T2.set(key, true);
+        stats.size = t1t2Size();
+        stats.p = p;
+        return { hit: true, evicted: null };
+      }
+      if (T2.has(key)) {
+        stats.hits++;
+        moveToMRU(T2, key);
+        stats.size = t1t2Size();
+        stats.p = p;
+        return { hit: true, evicted: null };
+      }
+
+      // Case II: key in B1 (ghost hit from T1)
+      if (B1.has(key)) {
+        stats.misses++;
+        stats.ghostHits++;
+        // Adapt: increase p (favor recency)
+        const delta = B2.size >= B1.size ? 1 : Math.ceil(B2.size / B1.size) || 1;
+        p = Math.min(capacity, p + delta);
+        B1.delete(key);
+        let evicted = null;
+        if (t1t2Size() >= capacity) {
+          evicted = replace(false);
+        }
+        T2.set(key, true);
+        stats.size = t1t2Size();
+        stats.p = p;
+        return { hit: false, evicted, ghost: true };
+      }
+
+      // Case III: key in B2 (ghost hit from T2)
+      if (B2.has(key)) {
+        stats.misses++;
+        stats.ghostHits++;
+        // Adapt: decrease p (favor frequency)
+        const delta = B1.size >= B2.size ? 1 : Math.ceil(B1.size / B2.size) || 1;
+        p = Math.max(0, p - delta);
+        B2.delete(key);
+        let evicted = null;
+        if (t1t2Size() >= capacity) {
+          evicted = replace(true);
+        }
+        T2.set(key, true);
+        stats.size = t1t2Size();
+        stats.p = p;
+        return { hit: false, evicted, ghost: true };
+      }
+
+      // Case IV: completely new key
+      stats.misses++;
+      let evicted = null;
+      if (t1t2Size() >= capacity) {
+        if (T1.size + B1.size >= capacity) {
+          if (T1.size < capacity) {
+            // L1 full but T1 not full: remove LRU from B1, then REPLACE
+            const b1Oldest = B1.keys().next().value;
+            B1.delete(b1Oldest);
+            evicted = replace(false);
+          } else {
+            // T1 is full (|T1| = c, |B1| = 0): evict LRU of T1 into B1 ghost
+            evicted = T1.keys().next().value;
+            T1.delete(evicted);
+            B1.set(evicted, true);
+            while (B1.size > capacity) {
+              const k = B1.keys().next().value;
+              B1.delete(k);
+            }
+            stats.evictions++;
+          }
+        } else {
+          // L1 not full but total cache is full: trim B2 if needed, then REPLACE
+          const total = t1t2Size() + B1.size + B2.size;
+          if (total >= 2 * capacity && B2.size > 0) {
+            const b2Oldest = B2.keys().next().value;
+            B2.delete(b2Oldest);
+          }
+          evicted = replace(false);
+        }
+      }
+      T1.set(key, true);
+      stats.size = t1t2Size();
+      stats.p = p;
+      return { hit: false, evicted };
+    }
+
+    function getStats() {
+      return Object.assign({}, stats, {
+        hitRate: hitRate(stats),
+        size: t1t2Size(),
+        p,
+        t1: T1.size,
+        t2: T2.size,
+        b1: B1.size,
+        b2: B2.size,
+      });
+    }
+
+    function reset() {
+      T1.clear(); T2.clear(); B1.clear(); B2.clear();
+      p = 0;
+      const fresh = makeBaseStats();
+      fresh.capacity = capacity;
+      Object.keys(fresh).forEach((k) => { stats[k] = fresh[k]; });
+      stats.p = 0;
+    }
+
+    function keys() { return [...Array.from(T1.keys()), ...Array.from(T2.keys())]; }
+
+    return { access, getStats, reset, keys, name: 'ARC' };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6. S3-FIFO — Small/Main/Ghost three-queue scan-resistant eviction
+  //    Based on: "S3-FIFO: A Simple, Efficient, and Scan-Resistant Cache
+  //    Replacement Policy" (Yang et al., SOSP 2023)
+  //
+  //    - Small FIFO queue (10% of capacity): new keys enter here. Items are
+  //      evicted quickly from small unless accessed a second time (freq>1),
+  //      in which case they graduate to the Main queue.
+  //    - Main FIFO queue (90%): items here have been accessed 2+ times.
+  //      Evicted from main only when freq counter would drop to 0.
+  //    - Ghost queue: tracks recently evicted keys from small. A ghost hit
+  //      promotes the key directly into Main on reinsertion.
+  // ---------------------------------------------------------------------------
+
+  function createS3FIFO(capacity) {
+    if (capacity <= 0) throw new Error('Capacity must be > 0');
+    const smallCap = Math.max(1, Math.floor(capacity * 0.1));
+    const mainCap = capacity - smallCap;
+
+    const small = [];        // FIFO queue of keys in small
+    const smallFreq = new Map(); // key -> frequency count (while in small)
+    const main = [];         // FIFO queue of keys in main
+    const mainFreq = new Map();  // key -> frequency count (while in main)
+    const ghost = [];        // FIFO ghost queue (keys evicted from small)
+    const ghostSet = new Set();
+    const inSmall = new Set();
+    const inMain = new Set();
+
+    const stats = makeBaseStats();
+    stats.capacity = capacity;
+
+    function evictFromSmall() {
+      while (small.length > 0) {
+        const key = small[0];
+        const f = smallFreq.get(key) || 0;
+        if (f > 1) {
+          // Graduate to main
+          small.shift();
+          smallFreq.delete(key);
+          inSmall.delete(key);
+          if (main.length >= mainCap) {
+            evictFromMain();
+          }
+          main.push(key);
+          mainFreq.set(key, f);
+          inMain.add(key);
+          return null; // no eviction from cache, just graduation
+        }
+        // freq <= 1: evict to ghost
+        small.shift();
+        smallFreq.delete(key);
+        inSmall.delete(key);
+        ghost.push(key);
+        ghostSet.add(key);
+        while (ghost.length > capacity) {
+          const g = ghost.shift();
+          ghostSet.delete(g);
+        }
+        stats.evictions++;
+        return key;
+      }
+      return null;
+    }
+
+    function evictFromMain() {
+      while (main.length > 0) {
+        const key = main[0];
+        const f = mainFreq.get(key) || 0;
+        if (f > 1) {
+          // Give a second chance: decrement freq, move to back
+          main.shift();
+          mainFreq.set(key, f - 1);
+          main.push(key);
+        } else {
+          main.shift();
+          mainFreq.delete(key);
+          inMain.delete(key);
+          stats.evictions++;
+          return key;
+        }
+      }
+      return null;
+    }
+
+    function access(key) {
+      stats.accesses++;
+
+      // Hit in small
+      if (inSmall.has(key)) {
+        stats.hits++;
+        smallFreq.set(key, (smallFreq.get(key) || 0) + 1);
+        stats.size = inSmall.size + inMain.size;
+        return { hit: true, evicted: null };
+      }
+
+      // Hit in main
+      if (inMain.has(key)) {
+        stats.hits++;
+        mainFreq.set(key, (mainFreq.get(key) | 0) + 1);
+        // Cap freq at 3 to prevent unbounded counters (as in the paper)
+        if (mainFreq.get(key) > 3) mainFreq.set(key, 3);
+        stats.size = inSmall.size + inMain.size;
+        return { hit: true, evicted: null };
+      }
+
+      // Miss — check ghost
+      stats.misses++;
+      let evicted = null;
+      const isGhost = ghostSet.has(key);
+      if (isGhost) {
+        stats.ghostHits++;
+        ghostSet.delete(key);
+        const gi = ghost.indexOf(key);
+        if (gi >= 0) ghost.splice(gi, 1);
+      }
+
+      // Make room in small
+      if (inSmall.size >= smallCap) {
+        evicted = evictFromSmall();
+      }
+
+      if (isGhost) {
+        // Ghost hit: insert directly into main (bypassing small)
+        if (inMain.size >= mainCap) {
+          const e = evictFromMain();
+          if (e !== null && evicted === null) evicted = e;
+        }
+        main.push(key);
+        mainFreq.set(key, 1);
+        inMain.add(key);
+      } else {
+        // New key: insert into small
+        small.push(key);
+        smallFreq.set(key, 1);
+        inSmall.add(key);
+      }
+
+      stats.size = inSmall.size + inMain.size;
+      return { hit: false, evicted, ghost: isGhost };
+    }
+
+    function getStats() {
+      return Object.assign({}, stats, {
+        hitRate: hitRate(stats),
+        size: inSmall.size + inMain.size,
+        smallSize: inSmall.size,
+        mainSize: inMain.size,
+        ghostSize: ghostSet.size,
+        smallCap,
+        mainCap,
+      });
+    }
+
+    function reset() {
+      small.length = 0; main.length = 0; ghost.length = 0;
+      smallFreq.clear(); mainFreq.clear();
+      ghostSet.clear(); inSmall.clear(); inMain.clear();
+      const fresh = makeBaseStats();
+      fresh.capacity = capacity;
+      Object.keys(fresh).forEach((k) => { stats[k] = fresh[k]; });
+    }
+
+    function keys() { return [...Array.from(inSmall), ...Array.from(inMain)]; }
+
+    return { access, getStats, reset, keys, name: 'S3-FIFO' };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Public API
+  // ---------------------------------------------------------------------------
+
+  const policies = {
+    LRU: { create: createLRU, label: 'LRU', description: 'Least Recently Used — evicts the least recently accessed key.' },
+    LFU: { create: createLFU, label: 'LFU', description: 'Least Frequently Used — evicts the least frequently accessed key (LRU tie-break).' },
+    FIFO: { create: createFIFO, label: 'FIFO', description: 'First In First Out — evicts the oldest-inserted key.' },
+    CLOCK: { create: createCLOCK, label: 'CLOCK', description: 'Second-Chance — circular buffer with reference bits approximating LRU.' },
+    ARC: { create: createARC, label: 'ARC', description: 'Adaptive Replacement Cache — self-tuning recency/frequency balance with ghost lists.' },
+    'S3-FIFO': { create: createS3FIFO, label: 'S3-FIFO', description: 'Small/Main/Ghost queues — scan-resistant modern eviction (SOSP 2023).' },
+  };
+
+  const policyNames = Object.keys(policies);
+
+  function create(name, capacity, options) {
+    if (!policies[name]) throw new Error('Unknown policy: ' + name);
+    return policies[name].create(capacity, options);
+  }
+
+  return {
+    policies,
+    policyNames,
+    create,
+    // Also export individual creators for direct use
+    createLRU,
+    createLFU,
+    createFIFO,
+    createCLOCK,
+    createARC,
+    createS3FIFO,
+  };
+});

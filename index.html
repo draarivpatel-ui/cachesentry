@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="CacheSentry — offline-first cache eviction policy observability workbench. Compare LRU, LFU, FIFO, CLOCK, ARC, and S3-FIFO on deterministic workload traces.">
+  <meta name="color-scheme" content="dark light">
+  <title>CacheSentry — Cache Eviction Observability Workbench</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%236366f1'/%3E%3Cpath d='M8 12h16M8 20h16M12 8v16M20 8v16' stroke='white' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="app-header">
+    <div class="header-left">
+      <svg class="logo" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
+        <rect width="32" height="32" rx="6" fill="var(--accent)"/>
+        <path d="M8 12h16M8 20h16M12 8v16M20 8v16" stroke="white" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+      <div>
+        <h1>CacheSentry</h1>
+        <p class="tagline">Cache eviction observability workbench</p>
+      </div>
+    </div>
+    <div class="header-right">
+      <span class="sim-badge" title="All data is from deterministic simulations, not live systems">SIMULATION</span>
+      <button id="theme-toggle" class="icon-btn" aria-label="Toggle light/dark theme" title="Toggle theme">
+        <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+        <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Guided Demo Banner -->
+    <section id="demo-banner" class="demo-banner" aria-label="Guided judge demo">
+      <div class="demo-banner-content">
+        <strong>Guided Judge Demo</strong>
+        <span>1-click walkthrough: watch LRU collapse under a full-table scan while ARC &amp; S3-FIFO hold the line, then see stampede impact.</span>
+      </div>
+      <button id="run-demo" class="btn btn-primary">Run Guided Demo</button>
+      <button id="dismiss-demo" class="icon-btn" aria-label="Dismiss demo banner" hidden>&times;</button>
+    </section>
+
+    <!-- Controls -->
+    <section class="controls-panel" aria-label="Simulation controls">
+      <div class="control-group">
+        <label for="workload-select">Workload</label>
+        <select id="workload-select"></select>
+        <p id="workload-desc" class="control-hint"></p>
+      </div>
+
+      <div id="workload-params" class="workload-params"></div>
+
+      <div class="control-group">
+        <label for="capacity-input">Cache Capacity (entries)</label>
+        <input type="number" id="capacity-input" value="200" min="1" max="100000" step="1">
+      </div>
+
+      <div id="custom-trace-group" class="control-group" hidden>
+        <label for="custom-trace-input">Paste trace (one key per line, CSV, or Redis-style GET logs)</label>
+        <textarea id="custom-trace-input" rows="5" placeholder="GET user:42&#10;GET product:99&#10;user:42,product:99"></textarea>
+      </div>
+
+      <div class="control-actions">
+        <button id="run-sim" class="btn btn-primary">Run Simulation</button>
+        <button id="run-mrc" class="btn btn-secondary">Compute MRC</button>
+      </div>
+    </section>
+
+    <!-- Results -->
+    <section id="results" aria-label="Simulation results" hidden>
+      <h2>Policy Comparison</h2>
+      <p class="section-note">All figures are deterministic simulation outputs using the cost model: origin read = 2.0ms, cache hit = 0.05ms, 1KB/entry. Not live telemetry.</p>
+
+      <div class="table-wrap">
+        <table id="comparison-table">
+          <thead>
+            <tr>
+              <th scope="col">Policy</th>
+              <th scope="col">Hit Rate</th>
+              <th scope="col">Miss Rate</th>
+              <th scope="col">Evictions</th>
+              <th scope="col">Ghost Hits</th>
+              <th scope="col">Origin Reads Avoided</th>
+              <th scope="col">Est. Bytes Saved</th>
+              <th scope="col">Cost Saved (ms)</th>
+              <th scope="col">p50 Latency</th>
+              <th scope="col">p95 Latency</th>
+            </tr>
+          </thead>
+          <tbody id="comparison-tbody"></tbody>
+        </table>
+      </div>
+
+      <div class="charts-grid">
+        <figure class="chart-card">
+          <figcaption>Hit Rate Timeline (over trace progression)</figcaption>
+          <svg id="timeline-chart" role="img" aria-label="Line chart of hit rate over time for each policy"></svg>
+        </figure>
+        <figure class="chart-card">
+          <figcaption>Miss Ratio Curve — Hit Rate vs Capacity</figcaption>
+          <svg id="mrc-chart" role="img" aria-label="Line chart of hit rate vs cache capacity for each policy"></svg>
+        </figure>
+        <figure class="chart-card">
+          <figcaption>Key Access Heatmap (top 50 keys)</figcaption>
+          <div id="heatmap" role="img" aria-label="Heatmap of key access frequencies"></div>
+        </figure>
+      </div>
+
+      <div class="export-actions">
+        <button id="export-json" class="btn btn-secondary">Export JSON Report</button>
+        <button id="export-md" class="btn btn-secondary">Export Markdown Report</button>
+      </div>
+    </section>
+
+    <!-- Demo narration -->
+    <section id="demo-narration" aria-live="polite" aria-label="Demo narration" hidden>
+      <h2>Guided Demo Narration</h2>
+      <ol id="demo-steps"></ol>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    <p>CacheSentry — deterministic cache eviction simulation. All workloads and cost figures are models, not live Redis/system telemetry. Built for GenHacks 2026. AI-assisted development disclosed in README.</p>
+  </footer>
+
+  <script src="src/policies.js"></script>
+  <script src="src/workloads.js"></script>
+  <script src="src/simulate.js"></script>
+  <script src="src/app.js"></script>
+</body>
+</html>

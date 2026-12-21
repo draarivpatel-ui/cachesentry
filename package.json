@@ -1,0 +1,13 @@
+{
+  "name": "cachesentry",
+  "version": "1.0.0",
+  "description": "Offline-first cache eviction policy observability workbench. Compare LRU, LFU, FIFO, CLOCK, ARC, and S3-FIFO on deterministic workload traces.",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/",
+    "check": "node scripts/check.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
