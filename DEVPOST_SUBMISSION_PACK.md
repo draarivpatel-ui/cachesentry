@@ -56,7 +56,7 @@ $ npm run check
   PASS  tests/workloads.test.js
 
 [2/3] Zero external URL check
-  PASS  No external URLs found in 15 files
+  PASS  No external URLs found in 19 files
   PASS  index.html: all 7 script/link refs are local or data: URIs
 
 [3/3] .nojekyll check
@@ -142,6 +142,8 @@ JavaScript, HTML5, CSS3, SVG, Node.js (testing), Service Worker API, Web Manifes
 | `src/simulate.js` | Simulation runner + metrics (~165 lines) |
 | `src/app.js` | UI logic + SVG charts + export (~590 lines) |
 | `scripts/check.js` | Pre-submission validation |
+| `scripts/qa-inject.js` | Headless Chromium browser QA script |
+| `scripts/qa-harness.html` | Browser QA harness page |
 | `tests/policies.test.js` | 65 policy tests |
 | `tests/workloads.test.js` | 42 workload tests |
 | `tests/workloads-sim.test.js` | 57 integration tests |

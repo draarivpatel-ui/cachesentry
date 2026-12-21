@@ -124,7 +124,9 @@ cachesentry-genhacks/
 │   ├── simulate.js         # Simulation runner, metrics, MRC computation
 │   └── app.js              # UI logic, SVG charts, export, guided demo
 ├── scripts/
-│   └── check.js            # Pre-submission validation script
+│   ├── check.js            # Pre-submission validation script
+│   ├── qa-inject.js        # Headless Chromium browser QA script
+│   └── qa-harness.html     # Browser QA harness page
 ├── tests/
 │   ├── policies.test.js    # 65 tests — all 6 policies + cross-policy invariants
 │   ├── workloads.test.js   # 42 tests — PRNG, generators, custom trace parsing
