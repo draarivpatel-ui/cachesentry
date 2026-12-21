@@ -447,6 +447,49 @@ describe('ARC', () => {
     const s = c.getStats();
     assert.ok(s.p >= 0 && s.p <= 5, 'p in bounds');
   });
+
+  test('B1 ghost hit: |B1|=1, |B2|=5 moves p by max(1, |B2|/|B1|) > 1 (regression)', () => {
+    // Regression: the adaptation delta was an inverted ternary that always
+    // evaluated to 1. Canonical ARC (Megiddo & Modha, FAST 2003) adapts
+    // p += max(1, |B2|/|B1|) on a B1 ghost hit. This deterministic trace
+    // builds |B1|=1, |B2|=5, p=3 at capacity 8; hitting the single B1 ghost
+    // key must move p by delta=5 (clamped to capacity), not by 1.
+    const trace = ['k5', 'scan5', 'k10', 'k1', 'k4', 'k12', 'k9', 'k7', 'k9', 'k4', 'k5', 'k2',
+      'k8', 'k0', 'k8', 'k10', 'k2', 'k0', 'k12', 'scan25', 'k1', 'k6', 'scan28'];
+    const c = CachePolicies.createARC(8);
+    trace.forEach((k) => c.access(k));
+    const before = c.getStats();
+    assert.strictEqual(before.b1, 1, 'precondition: |B1| = 1');
+    assert.strictEqual(before.b2, 5, 'precondition: |B2| = 5');
+    const r = c.access('scan5'); // the single key in B1
+    assert.strictEqual(r.ghost, true, 'access must be a B1 ghost hit');
+    const after = c.getStats();
+    assert.ok(
+      after.p - before.p > 1,
+      `p must move by max(1, |B2|/|B1|) = 5, moved ${after.p - before.p} (${before.p} -> ${after.p})`
+    );
+  });
+
+  test('B2 ghost hit: |B1|=5, |B2|=1 moves p by max(1, |B1|/|B2|) > 1 (regression)', () => {
+    // Symmetric case: on a B2 ghost hit, canonical ARC adapts
+    // p -= max(1, |B1|/|B2|). This deterministic trace builds |B1|=5, |B2|=1,
+    // p=2 at capacity 8; hitting the single B2 ghost key must drop p by
+    // delta=5 (clamped at 0), i.e. by 2 — not by 1.
+    const trace = ['k1', 'k1', 'k6', 'scan15', 'k7', 'k11', 'k4', 'k10', 'k9', 'k10', 'k4', 'k12',
+      'k12', 'k7', 'k0', 'scan28', 'k6', 'k8', 'k13', 'scan33', 'k10', 'k1', 'k0'];
+    const c = CachePolicies.createARC(8);
+    trace.forEach((k) => c.access(k));
+    const before = c.getStats();
+    assert.strictEqual(before.b1, 5, 'precondition: |B1| = 5');
+    assert.strictEqual(before.b2, 1, 'precondition: |B2| = 1');
+    const r = c.access('k4'); // the single key in B2
+    assert.strictEqual(r.ghost, true, 'access must be a B2 ghost hit');
+    const after = c.getStats();
+    assert.ok(
+      before.p - after.p > 1,
+      `p must move by max(1, |B1|/|B2|) = 5 (clamped at 0), moved ${before.p - after.p} (${before.p} -> ${after.p})`
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -576,6 +619,61 @@ describe('S3-FIFO', () => {
     for (let i = 0; i < 20; i++) c.access('a');
     // No crash, size bounded — freq cap prevents unbounded counters
     assert.ok(c.getStats().size <= 10);
+  });
+
+  test('capacity 1: A,A,B and 500-op workloads never exceed capacity (regression)', () => {
+    // Regression: at capacity 1, smallCap=1 and mainCap=0, so graduating a
+    // freq>1 key from small into the zero-capacity main queue overflowed the
+    // cache (A,A,B left size=2 > 1). Capacity 1 now delegates to a single-slot
+    // evict-before-insert FIFO so size <= capacity holds for every capacity >= 1.
+    const c = CachePolicies.createS3FIFO(1);
+    c.access('A');
+    c.access('A');
+    const r = c.access('B');
+    assert.strictEqual(r.evicted, 'A');
+    assert.ok(c.getStats().size <= 1, `A,A,B: size=${c.getStats().size} must be <= 1`);
+
+    // 500-op paired workload: each key accessed twice in a row, which raises
+    // its small-queue freq to 2 and forces the graduation path on every miss.
+    const c2 = CachePolicies.createS3FIFO(1);
+    for (let i = 0; i < 250; i++) {
+      const key = 'k' + (i % 7);
+      c2.access(key);
+      c2.access(key);
+      assert.ok(c2.getStats().size <= 1, `paired workload op ${i}: size=${c2.getStats().size} <= 1`);
+    }
+
+    // 500-op unique-key workload
+    const c3 = CachePolicies.createS3FIFO(1);
+    for (let i = 0; i < 500; i++) {
+      c3.access('u' + i);
+      assert.ok(c3.getStats().size <= 1, `unique workload op ${i}: size=${c3.getStats().size} <= 1`);
+    }
+  });
+
+  test('evicted is non-null whenever stats.evictions increments (regression)', () => {
+    // Regression: small->main graduation called evictFromMain() and discarded
+    // the evicted key, returning evicted:null while stats.evictions incremented.
+    // Pairs of repeated keys force small->main graduations; once main is full,
+    // each graduation evicts from main and must report the evicted key.
+    const c = CachePolicies.createS3FIFO(10);
+    let prevEvictions = c.getStats().evictions;
+    let evictionOps = 0;
+    for (let i = 0; i < 600; i++) {
+      const key = 'g' + (i % 12);
+      for (const r of [c.access(key), c.access(key)]) {
+        const s = c.getStats();
+        if (s.evictions > prevEvictions) {
+          evictionOps++;
+          assert.ok(
+            r.evicted !== null && r.evicted !== undefined,
+            `op ${i} (${key}): evictions ${prevEvictions} -> ${s.evictions} but evicted=${r.evicted}`
+          );
+        }
+        prevEvictions = s.evictions;
+      }
+    }
+    assert.ok(evictionOps > 0, 'workload must exercise eviction paths');
   });
 });
 

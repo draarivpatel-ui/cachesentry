@@ -8,7 +8,7 @@ Built for **GenHacks 2026** (`https://genhacks-open.devpost.com/`).
 
 ## AI-Assistance Disclosure (GenHacks Rule Compliance)
 
-> **This project was developed with AI assistance.** In compliance with GenHacks rules, we disclose that AI tools (including large language models) were used to help design, implement, test, and document this project. All code was reviewed and verified by the human submitter. The deterministic simulation engines, workload generators, and test suite were validated for correctness — 200/200 unit tests pass.
+> **This project was developed with AI assistance.** In compliance with GenHacks rules, we disclose that AI tools (including large language models) were used to help design, implement, test, and document this project. All code was reviewed and verified by the human submitter. The deterministic simulation engines, workload generators, and test suite were validated for correctness — 204/204 unit tests pass.
 
 ---
 
@@ -96,7 +96,7 @@ Then open `http://localhost:8080` (or the subpath where you placed the files).
 ```bash
 npm test
 # Runs: node --test tests/
-# 200 deterministic unit tests across 4 test files
+# 204 deterministic unit tests across 4 test files
 ```
 
 ### Run Pre-Submission Checks
@@ -128,7 +128,7 @@ cachesentry-genhacks/
 │   ├── qa-inject.js        # Headless Chromium browser QA script
 │   └── qa-harness.html     # Browser QA harness page
 ├── tests/
-│   ├── policies.test.js    # 65 tests — all 6 policies + cross-policy invariants
+│   ├── policies.test.js    # 69 tests — all 6 policies + cross-policy invariants
 │   ├── workloads.test.js   # 42 tests — PRNG, generators, custom trace parsing
 │   ├── workloads-sim.test.js # 57 tests — workload+simulation integration
 │   └── simulate.test.js    # 36 tests — simulation engine, MRC, cost model
@@ -138,7 +138,7 @@ cachesentry-genhacks/
 
 ## Testing
 
-**200 deterministic unit tests, 100% pass rate.** Tests cover:
+**204 deterministic unit tests, 100% pass rate.** Tests cover:
 
 - **Policy correctness**: hit/miss sequences, eviction order, capacity constraints, determinism, reset behavior
 - **ARC internals**: T1/T2 promotion, B1/B2 ghost hits, adaptive `p` parameter, list size invariants

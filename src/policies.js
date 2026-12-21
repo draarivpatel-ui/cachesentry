@@ -381,8 +381,9 @@
       if (B1.has(key)) {
         stats.misses++;
         stats.ghostHits++;
-        // Adapt: increase p (favor recency)
-        const delta = B2.size >= B1.size ? 1 : Math.ceil(B2.size / B1.size) || 1;
+        // Adapt: increase p (favor recency). Canonical ARC (Megiddo & Modha):
+        // delta = max(1, |B2| / |B1|)
+        const delta = Math.max(1, Math.ceil(B2.size / B1.size));
         p = Math.min(capacity, p + delta);
         B1.delete(key);
         let evicted = null;
@@ -399,8 +400,9 @@
       if (B2.has(key)) {
         stats.misses++;
         stats.ghostHits++;
-        // Adapt: decrease p (favor frequency)
-        const delta = B1.size >= B2.size ? 1 : Math.ceil(B1.size / B2.size) || 1;
+        // Adapt: decrease p (favor frequency). Canonical ARC (Megiddo & Modha):
+        // delta = max(1, |B1| / |B2|)
+        const delta = Math.max(1, Math.ceil(B1.size / B2.size));
         p = Math.max(0, p - delta);
         B2.delete(key);
         let evicted = null;
@@ -490,8 +492,84 @@
   //      promotes the key directly into Main on reinsertion.
   // ---------------------------------------------------------------------------
 
+  // Single-slot degenerate case of S3-FIFO (capacity === 1): the small queue
+  // holds the only slot and the main queue has capacity 0, so graduation into
+  // main is impossible. Every miss evicts the current occupant before
+  // inserting (evict-before-insert FIFO semantics); ghost tracking is
+  // preserved for stats consistency.
+  function createS3FIFOSingleSlot() {
+    const capacity = 1;
+    let slot = null; // the single cached key (lives in small); main stays empty
+    const ghost = [];
+    const ghostSet = new Set();
+    const stats = makeBaseStats();
+    stats.capacity = capacity;
+
+    function access(key) {
+      stats.accesses++;
+      if (slot === key) {
+        stats.hits++;
+        stats.size = 1;
+        return { hit: true, evicted: null };
+      }
+      stats.misses++;
+      const isGhost = ghostSet.has(key);
+      if (isGhost) {
+        stats.ghostHits++;
+        ghostSet.delete(key);
+        const gi = ghost.indexOf(key);
+        if (gi >= 0) ghost.splice(gi, 1);
+      }
+      let evicted = null;
+      if (slot !== null) {
+        evicted = slot;
+        ghost.push(slot);
+        ghostSet.add(slot);
+        while (ghost.length > capacity) {
+          const g = ghost.shift();
+          ghostSet.delete(g);
+        }
+        stats.evictions++;
+      }
+      slot = key;
+      stats.size = 1;
+      return { hit: false, evicted, ghost: isGhost };
+    }
+
+    function getStats() {
+      const size = slot === null ? 0 : 1;
+      return Object.assign({}, stats, {
+        hitRate: hitRate(stats),
+        size,
+        smallSize: size,
+        mainSize: 0,
+        ghostSize: ghostSet.size,
+        smallCap: 1,
+        mainCap: 0,
+      });
+    }
+
+    function reset() {
+      slot = null;
+      ghost.length = 0;
+      ghostSet.clear();
+      const fresh = makeBaseStats();
+      fresh.capacity = capacity;
+      Object.keys(fresh).forEach((k) => { stats[k] = fresh[k]; });
+    }
+
+    function keys() { return slot === null ? [] : [slot]; }
+
+    return { access, getStats, reset, keys, name: 'S3-FIFO' };
+  }
+
   function createS3FIFO(capacity) {
     if (capacity <= 0) throw new Error('Capacity must be > 0');
+    // Capacity 1 degenerates (smallCap=1, mainCap=0): graduation into a
+    // zero-capacity main queue would let size exceed capacity. Delegate to
+    // the single-slot implementation so size <= capacity holds for every
+    // capacity >= 1.
+    if (capacity === 1) return createS3FIFOSingleSlot();
     const smallCap = Math.max(1, Math.floor(capacity * 0.1));
     const mainCap = capacity - smallCap;
 
@@ -516,13 +594,15 @@
           small.shift();
           smallFreq.delete(key);
           inSmall.delete(key);
+          let graduationEvicted = null;
           if (main.length >= mainCap) {
-            evictFromMain();
+            graduationEvicted = evictFromMain();
           }
           main.push(key);
           mainFreq.set(key, f);
           inMain.add(key);
-          return null; // no eviction from cache, just graduation
+          // Non-null when graduation itself evicted a key from main
+          return graduationEvicted;
         }
         // freq <= 1: evict to ghost
         small.shift();
