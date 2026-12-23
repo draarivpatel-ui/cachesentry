@@ -70,10 +70,23 @@
       </div>
     </section>
 
+    <!-- Demo narration (above results so judges read it first) -->
+    <section id="demo-narration" aria-live="polite" aria-label="Demo narration" hidden>
+      <h2>Guided Demo Narration</h2>
+      <ol id="demo-steps"></ol>
+      <div class="demo-nav">
+        <button id="demo-prev" class="btn btn-secondary">Previous</button>
+        <button id="demo-next" class="btn btn-primary">Next</button>
+        <span id="demo-step-counter" class="demo-step-counter"></span>
+      </div>
+    </section>
+
     <!-- Results -->
     <section id="results" aria-label="Simulation results" hidden>
       <h2>Policy Comparison</h2>
       <p class="section-note">All figures are deterministic simulation outputs using the cost model: origin read = 2.0ms, cache hit = 0.05ms, 1KB/entry. Not live telemetry.</p>
+
+      <div id="recommendation-banner" class="recommendation-banner" role="status"></div>
 
       <div class="table-wrap">
         <table id="comparison-table">
@@ -87,8 +100,7 @@
               <th scope="col">Origin Reads Avoided</th>
               <th scope="col">Est. Bytes Saved</th>
               <th scope="col">Cost Saved (ms)</th>
-              <th scope="col">p50 Latency</th>
-              <th scope="col">p95 Latency</th>
+              <th scope="col">Avg Latency (ms)</th>
             </tr>
           </thead>
           <tbody id="comparison-tbody"></tbody>
@@ -101,11 +113,11 @@
           <svg id="timeline-chart" role="img" aria-label="Line chart of hit rate over time for each policy"></svg>
         </figure>
         <figure class="chart-card">
-          <figcaption>Miss Ratio Curve — Hit Rate vs Capacity</figcaption>
-          <svg id="mrc-chart" role="img" aria-label="Line chart of hit rate vs cache capacity for each policy"></svg>
+          <figcaption>Miss Ratio Curve - Miss Ratio vs Capacity</figcaption>
+          <svg id="mrc-chart" role="img" aria-label="Line chart of miss ratio vs cache capacity for each policy"></svg>
         </figure>
         <figure class="chart-card">
-          <figcaption>Key Access Heatmap (top 50 keys)</figcaption>
+          <figcaption>Key Access Heatmap (top 20 keys)</figcaption>
           <div id="heatmap" role="img" aria-label="Heatmap of key access frequencies"></div>
         </figure>
       </div>
@@ -114,12 +126,6 @@
         <button id="export-json" class="btn btn-secondary">Export JSON Report</button>
         <button id="export-md" class="btn btn-secondary">Export Markdown Report</button>
       </div>
-    </section>
-
-    <!-- Demo narration -->
-    <section id="demo-narration" aria-live="polite" aria-label="Demo narration" hidden>
-      <h2>Guided Demo Narration</h2>
-      <ol id="demo-steps"></ol>
     </section>
   </main>
 

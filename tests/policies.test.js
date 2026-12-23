@@ -289,6 +289,22 @@ describe('CLOCK', () => {
     for (let i = 0; i < 100; i++) c.access('k' + i);
     assert.ok(c.getStats().size <= 3);
   });
+
+  test('decimal capacity is floored, not crashed (regression)', () => {
+    // Regression: createCLOCK(1.5) produced new Array(1.5) which throws
+    // RangeError: Invalid array length. Capacity is now floored first.
+    const c = CachePolicies.createCLOCK(1.5);
+    assert.strictEqual(c.getStats().capacity, 1, 'createCLOCK(1.5) should floor to capacity 1');
+    c.access('a');
+    const r = c.access('b');
+    assert.strictEqual(r.evicted, 'a', 'capacity-1 CLOCK should evict on second distinct key');
+    assert.ok(c.getStats().size <= 1);
+
+    const c2 = CachePolicies.createCLOCK(3.7);
+    assert.strictEqual(c2.getStats().capacity, 3, 'createCLOCK(3.7) should floor to capacity 3');
+    for (let i = 0; i < 50; i++) c2.access('k' + i);
+    assert.ok(c2.getStats().size <= 3, 'floored capacity must be respected');
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -674,6 +690,26 @@ describe('S3-FIFO', () => {
       }
     }
     assert.ok(evictionOps > 0, 'workload must exercise eviction paths');
+  });
+
+  test('ghost hit does not evict from small when cache has free capacity (regression)', () => {
+    // Regression: on a ghost hit, the old code evicted from the small queue
+    // BEFORE checking whether the key was a ghost hit. This removed an
+    // innocent key from small even when the overall cache had free space.
+    // Capacity 10 -> smallCap=1, mainCap=9.
+    const c = CachePolicies.createS3FIFO(10);
+    c.access('a'); // small: [a]
+    c.access('b'); // small full -> evict 'a' to ghost; small: [b]
+    // State: small=[b], main=[], ghost=[a]. Total size=1, well under capacity 10.
+    const r = c.access('a'); // ghost hit -> should go to main, NOT evict 'b'
+    assert.strictEqual(r.ghost, true, 'a should be a ghost hit');
+    assert.strictEqual(r.evicted, null, 'ghost hit with free capacity must not evict anything');
+    const s = c.getStats();
+    assert.strictEqual(s.size, 2, 'both a and b should be cached (size=2)');
+    assert.strictEqual(s.smallSize, 1, 'b should still be in small');
+    assert.strictEqual(s.mainSize, 1, 'a should be in main');
+    // 'b' must still be cached and hittable
+    assert.strictEqual(c.access('b').hit, true, 'b must not have been evicted by the ghost hit');
   });
 });
 

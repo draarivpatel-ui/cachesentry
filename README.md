@@ -1,14 +1,23 @@
 # CacheSentry
 
-**Offline-first cache eviction policy observability workbench.** Compare LRU, LFU, FIFO, CLOCK, ARC, and S3-FIFO on deterministic workload traces — right in your browser, with zero external dependencies.
+**Offline-first cache eviction policy observability workbench.** Compare LRU, LFU, FIFO, CLOCK, ARC, and S3-FIFO on deterministic workload traces - right in your browser, with zero external dependencies.
 
 Built for **GenHacks 2026** (`https://genhacks-open.devpost.com/`).
+
+**Live demo:** https://aariv.xyz/cachesentry/
+**Video walkthrough:** https://youtu.be/LvZOoqyH4HQ
 
 ---
 
 ## AI-Assistance Disclosure (GenHacks Rule Compliance)
 
-> **This project was developed with AI assistance.** In compliance with GenHacks rules, we disclose that AI tools (including large language models) were used to help design, implement, test, and document this project. All code was reviewed and verified by the human submitter. The deterministic simulation engines, workload generators, and test suite were validated for correctness — 204/204 unit tests pass.
+> **This project was developed with AI assistance.** In compliance with GenHacks rules, we disclose that the following AI coding tools were used to help design, implement, test, and document this project:
+>
+> - **Mistral Vibe** (agentic coding CLI by Mistral AI)
+> - **Claude** (AI assistant by Anthropic)
+> - **Gemini** (AI assistant by Google)
+>
+> The project is a solo-developer submission. An automated test suite of 207 deterministic unit tests validates correctness of the simulation engines, workload generators, and policy implementations. All test counts in this document were verified by running `npm test` in this repository.
 
 ---
 
@@ -16,13 +25,13 @@ Built for **GenHacks 2026** (`https://genhacks-open.devpost.com/`).
 
 CacheSentry is a single-page web application that lets you:
 
-1. **Pick a workload** — Zipfian web API, database full-table scan, shifting hotspot, thundering herd/stampede, or paste your own custom trace
-2. **Set cache capacity** — from 1 to 100,000 entries
+1. **Pick a workload** - Zipfian web API, database full-table scan, shifting hotspot, thundering herd/stampede, or paste your own custom trace
+2. **Set cache capacity** - from 1 to 100,000 entries
 3. **Run all 6 eviction policies** simultaneously on the same trace
-4. **Compare results** — hit rate, miss rate, evictions, ghost hits, origin reads avoided, bytes saved, cost saved, p50/p95 latency
-5. **Visualize** — SVG hit-rate timeline chart, miss ratio curve (MRC), and key access heatmap
-6. **Export** — JSON or Markdown report
-7. **Run a guided demo** — 1-click walkthrough showing LRU collapse under scan vs ARC/S3-FIFO resistance
+4. **Compare results** - hit rate, miss rate, evictions, ghost hits, origin reads avoided, bytes saved, cost saved, avg latency
+5. **Visualize** - SVG hit-rate timeline chart, miss ratio curve (MRC), and key access heatmap
+6. **Export** - JSON or Markdown report with recommendation banner
+7. **Run a guided demo** - manual step-through walkthrough showing LRU collapse under scan vs ARC/S3-FIFO resistance
 
 Everything runs **100% client-side**. No server, no external API calls, no telemetry. Works offline via service worker. Works from `file://` or any HTTP subpath.
 
@@ -41,13 +50,13 @@ Everything runs **100% client-side**. No server, no external API calls, no telem
 
 | Workload | Description |
 |----------|-------------|
-| **Zipfian Web API** | Skewed hot keys — a few keys get most requests (realistic web/API). Alpha controls skewness. |
+| **Zipfian Web API** | Skewed hot keys - a few keys get most requests (realistic web/API). Alpha controls skewness. |
 | **Database Full-Table Scan** | Periodic sequential scans flush the cache with one-time keys. LRU collapses; ARC and S3-FIFO resist. |
 | **Shifting Hotspot** | Working-set phase change mid-trace. Hot keys move to a disjoint range halfway through. |
-| **Thundering Herd / Stampede** | TTL expiry burst — all hot keys expire simultaneously and are re-requested in a burst. |
+| **Thundering Herd / Stampede** | TTL expiry burst - cold keys flush the hot set between bursts, then all hot keys are re-requested at once, causing a real miss storm. |
 | **Custom Trace** | Paste your own key sequence, CSV, or Redis-style `GET key` logs. |
 
-All generators use a seeded PRNG (mulberry32) — same seed + same parameters always produces the identical trace.
+All generators use a seeded PRNG (mulberry32) - same seed + same parameters always produces the identical trace.
 
 ## Cost Model
 
@@ -82,21 +91,21 @@ Then open `http://localhost:8080` (or the subpath where you placed the files).
 ### Option 3: Deploy to GitHub Pages
 
 1. Push this repo to GitHub
-2. Enable GitHub Pages in repo Settings → Pages → Deploy from branch → `main` / `root`
+2. Enable GitHub Pages in repo Settings -> Pages -> Deploy from branch -> `main` / `root`
 3. The `.nojekyll` file ensures all files are served correctly
 
 ## Development
 
 ### Prerequisites
 
-- Node.js >= 18.0.0 (for running tests and checks only — the app itself needs nothing)
+- Node.js >= 18.0.0 (for running tests and checks only - the app itself needs nothing)
 
 ### Run Tests
 
 ```bash
 npm test
 # Runs: node --test tests/
-# 204 deterministic unit tests across 4 test files
+# 207 deterministic unit tests across 4 test files
 ```
 
 ### Run Pre-Submission Checks
@@ -118,6 +127,7 @@ cachesentry-genhacks/
 ├── sw.js                   # Service worker (offline support)
 ├── .nojekyll               # GitHub Pages: serve all files
 ├── package.json            # npm test / npm run check
+├── LICENSE                 # MIT License
 ├── src/
 │   ├── policies.js         # 6 eviction engines (LRU, LFU, FIFO, CLOCK, ARC, S3-FIFO)
 │   ├── workloads.js        # 5 workload generators + custom trace parser
@@ -128,25 +138,26 @@ cachesentry-genhacks/
 │   ├── qa-inject.js        # Headless Chromium browser QA script
 │   └── qa-harness.html     # Browser QA harness page
 ├── tests/
-│   ├── policies.test.js    # 69 tests — all 6 policies + cross-policy invariants
-│   ├── workloads.test.js   # 42 tests — PRNG, generators, custom trace parsing
-│   ├── workloads-sim.test.js # 57 tests — workload+simulation integration
-│   └── simulate.test.js    # 36 tests — simulation engine, MRC, cost model
+│   ├── policies.test.js    # Policy tests + cross-policy invariants + edge-case regressions
+│   ├── workloads.test.js   # PRNG, generators, custom trace parsing, registry
+│   ├── workloads-sim.test.js # Workload+simulation integration
+│   └── simulate.test.js    # Simulation engine, MRC, cost model
 ├── README.md               # This file
 └── DEVPOST_SUBMISSION_PACK.md # Submission metadata and verified test counts
 ```
 
 ## Testing
 
-**204 deterministic unit tests, 100% pass rate.** Tests cover:
+**207 deterministic unit tests, 100% pass rate.** Tests cover:
 
 - **Policy correctness**: hit/miss sequences, eviction order, capacity constraints, determinism, reset behavior
 - **ARC internals**: T1/T2 promotion, B1/B2 ghost hits, adaptive `p` parameter, list size invariants
-- **S3-FIFO internals**: small/main/ghost queue behavior, graduation, ghost hit promotion, frequency capping
-- **Workload generators**: determinism, length, key distribution, skew properties, phase shifts, burst patterns
+- **S3-FIFO internals**: small/main/ghost queue behavior, graduation, ghost hit promotion, frequency capping, ghost-hit-with-free-capacity regression
+- **CLOCK edge cases**: decimal capacity flooring regression
+- **Workload generators**: determinism, length, key distribution, skew properties, phase shifts, burst patterns, Zipf alpha=0 uniform distribution regression
 - **Custom trace parsing**: one-per-line, CSV, Redis-style logs, mixed formats, CRLF, empty input
 - **Simulation engine**: metric correctness, cost model math, timeline windows, MRC monotonicity, top-K heatmap
-- **Integration**: scan resistance (ARC/S3-FIFO > LRU), full pipeline (generate → simulate → MRC)
+- **Integration**: scan resistance (ARC/S3-FIFO > LRU), full pipeline (generate -> simulate -> MRC)
 - **Zero external URLs**: static scan of source files
 
 ## Browser Support
@@ -168,7 +179,7 @@ cachesentry-genhacks/
 
 ## License
 
-MIT License — see LICENSE file for details.
+MIT License - see LICENSE file for details.
 
 ## Acknowledgments
 

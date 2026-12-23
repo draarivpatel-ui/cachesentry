@@ -138,8 +138,15 @@
   /**
    * Thundering Herd / Cache Stampede — TTL expiry burst simulation.
    * Models a scenario where many keys expire simultaneously and all get
-   * re-requested at once, causing a miss storm. Simulates the request
-   * pattern seen during a stampede event.
+   * re-requested at once, causing a miss storm.
+   *
+   * Each cycle has two phases:
+   *   1. Stampede burst (hotSize requests): all hot keys requested in
+   *      rapid succession, simulating simultaneous TTL expiry.
+   *   2. Cooldown (expiryInterval - hotSize requests): enough distinct
+   *      cold keys are streamed to flush the hot set from the cache,
+   *      simulating TTL expiry. The next burst then hits a cold cache
+   *      and produces a real miss storm for recency-based policies.
    */
   function stampede(seed, n, keySpace, hotSize, expiryInterval) {
     if (n === undefined) n = 10000;
@@ -148,16 +155,23 @@
     if (expiryInterval === undefined) expiryInterval = 300;
     const rand = mulberry32(seed);
     const keys = [];
+    const coldSpace = Math.max(1, keySpace - hotSize);
+    let coldPos = 0;
     for (let i = 0; i < n; i++) {
       const cyclePos = i % expiryInterval;
       if (cyclePos < hotSize) {
-        // Stampede window: all hot keys requested in rapid succession
-        // (simulating simultaneous TTL expiry + thundering herd)
+        // Stampede burst: all hot keys requested in rapid succession.
+        // After the cooldown phase flushed them, these are real misses.
         keys.push('hot:' + cyclePos);
+      } else if (cyclePos < hotSize + coldSpace) {
+        // Cooldown: stream distinct cold keys to evict the hot set,
+        // simulating TTL expiry of all hot keys simultaneously.
+        keys.push('cold:' + (coldPos % coldSpace));
+        coldPos++;
       } else if (rand() < 0.7) {
         keys.push('hot:' + Math.floor(rand() * hotSize));
       } else {
-        keys.push('cold:' + Math.floor(rand() * (keySpace - hotSize)));
+        keys.push('cold:' + Math.floor(rand() * coldSpace));
       }
     }
     return keys;
@@ -214,7 +228,12 @@
         { name: 'alpha', label: 'Skew (α)', type: 'number', default: 1.0, min: 0, max: 3, step: 0.1 },
       ],
       generate: function (params) {
-        return zipfian(params.seed || 42, params.n || 10000, params.keySpace || 1000, params.alpha || 1.0);
+        return zipfian(
+          params.seed === undefined ? 42 : params.seed,
+          params.n === undefined ? 10000 : params.n,
+          params.keySpace === undefined ? 1000 : params.keySpace,
+          params.alpha === undefined ? 1.0 : params.alpha
+        );
       },
     },
     fullTableScan: {
@@ -228,7 +247,13 @@
         { name: 'scanInterval', label: 'Scan Every', type: 'number', default: 500, min: 50, max: 5000 },
       ],
       generate: function (params) {
-        return fullTableScan(params.seed || 42, params.n || 10000, params.keySpace || 5000, params.hotSetSize || 50, params.scanInterval || 500);
+        return fullTableScan(
+          params.seed === undefined ? 42 : params.seed,
+          params.n === undefined ? 10000 : params.n,
+          params.keySpace === undefined ? 5000 : params.keySpace,
+          params.hotSetSize === undefined ? 50 : params.hotSetSize,
+          params.scanInterval === undefined ? 500 : params.scanInterval
+        );
       },
     },
     shiftingHotspot: {
@@ -241,7 +266,12 @@
         { name: 'hotSize', label: 'Hot Set Size', type: 'number', default: 100, min: 10, max: 5000 },
       ],
       generate: function (params) {
-        return shiftingHotspot(params.seed || 42, params.n || 10000, params.keySpace || 2000, params.hotSize || 100);
+        return shiftingHotspot(
+          params.seed === undefined ? 42 : params.seed,
+          params.n === undefined ? 10000 : params.n,
+          params.keySpace === undefined ? 2000 : params.keySpace,
+          params.hotSize === undefined ? 100 : params.hotSize
+        );
       },
     },
     stampede: {
@@ -255,7 +285,13 @@
         { name: 'expiryInterval', label: 'Expiry Every', type: 'number', default: 300, min: 50, max: 5000 },
       ],
       generate: function (params) {
-        return stampede(params.seed || 42, params.n || 10000, params.keySpace || 500, params.hotSize || 80, params.expiryInterval || 300);
+        return stampede(
+          params.seed === undefined ? 42 : params.seed,
+          params.n === undefined ? 10000 : params.n,
+          params.keySpace === undefined ? 500 : params.keySpace,
+          params.hotSize === undefined ? 80 : params.hotSize,
+          params.expiryInterval === undefined ? 300 : params.expiryInterval
+        );
       },
     },
     custom: {

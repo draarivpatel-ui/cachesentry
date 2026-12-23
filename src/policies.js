@@ -227,6 +227,7 @@
   // ---------------------------------------------------------------------------
 
   function createCLOCK(capacity) {
+    capacity = Math.floor(capacity);
     if (capacity <= 0) throw new Error('Capacity must be > 0');
     const slots = new Array(capacity).fill(null); // each: { key, ref } or null
     const index = new Map(); // key -> slot position
@@ -672,13 +673,11 @@
         if (gi >= 0) ghost.splice(gi, 1);
       }
 
-      // Make room in small
-      if (inSmall.size >= smallCap) {
-        evicted = evictFromSmall();
-      }
-
       if (isGhost) {
-        // Ghost hit: insert directly into main (bypassing small)
+        // Ghost hit: insert directly into main (bypassing small).
+        // Do NOT evict from small here - the key never enters small,
+        // so evicting would remove an innocent key while the overall
+        // cache may still have free capacity.
         if (inMain.size >= mainCap) {
           const e = evictFromMain();
           if (e !== null && evicted === null) evicted = e;
@@ -687,7 +686,10 @@
         mainFreq.set(key, 1);
         inMain.add(key);
       } else {
-        // New key: insert into small
+        // New key: make room in small, then insert
+        if (inSmall.size >= smallCap) {
+          evicted = evictFromSmall();
+        }
         small.push(key);
         smallFreq.set(key, 1);
         inSmall.add(key);

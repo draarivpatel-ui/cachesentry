@@ -88,6 +88,38 @@ describe('zipfian workload', () => {
     const keys = W.zipfian(42);
     assert.strictEqual(keys.length, 10000);
   });
+
+  test('alpha=0 via registry produces uniform distribution, not alpha=1.0 (regression)', () => {
+    // Regression: the workload registry used `params.alpha || 1.0`, which
+    // silently converted an explicit alpha=0 into 1.0. With alpha=0 the
+    // Zipf distribution is uniform (1/i^0 = 1 for all i).
+    const uniform = W.workloads.zipfian.generate({ seed: 42, n: 5000, keySpace: 100, alpha: 0 });
+    const skewed = W.workloads.zipfian.generate({ seed: 42, n: 5000, keySpace: 100, alpha: 1.0 });
+
+    // alpha=0 must differ from alpha=1.0 (proves 0 was not replaced by 1.0)
+    assert.notDeepStrictEqual(uniform, skewed, 'alpha=0 must not be silently treated as alpha=1.0');
+
+    // Compare frequency distribution shape. With alpha=0 (uniform), the most
+    // frequent key should have a count close to the mean (5000/100 = 50).
+    // With alpha=1.0, key:0 dominates with a much higher count.
+    function maxCount(keys) {
+      const counts = {};
+      for (const k of keys) counts[k] = (counts[k] || 0) + 1;
+      return Math.max(...Object.values(counts));
+    }
+    const uniformMax = maxCount(uniform);
+    const skewedMax = maxCount(skewed);
+    // Uniform: max count should be close to mean (50). Allow up to 2x mean.
+    assert.ok(
+      uniformMax < 100,
+      `alpha=0 uniform: max key count ${uniformMax} should be near mean (50), well under 100`
+    );
+    // Skewed: key:0 should dominate with a much higher count
+    assert.ok(
+      skewedMax > uniformMax * 2,
+      `alpha=1.0 skewed: max key count ${skewedMax} should be >2x uniform max ${uniformMax}`
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -22,7 +22,11 @@
     lastTrace: null,
     lastWorkloadName: null,
     lastCapacity: null,
+    lastHighlight: null,
+    lastRecommendation: null,
     demoRunning: false,
+    demoStepIndex: 0,
+    demoSteps: null,
   };
 
   // ---------------------------------------------------------------------------
@@ -49,7 +53,10 @@
   function svgEl(tag, attrs) {
     var node = document.createElementNS('http://www.w3.org/2000/svg', tag);
     if (attrs) {
-      Object.keys(attrs).forEach(function (k) { node.setAttribute(k, attrs[k]); });
+      Object.keys(attrs).forEach(function (k) {
+        if (k === 'textContent') node.textContent = attrs[k];
+        else node.setAttribute(k, attrs[k]);
+      });
     }
     return node;
   }
@@ -151,10 +158,13 @@
     state.lastWorkloadName = wp.name;
     state.lastCapacity = capacity;
 
-    var results = CacheSim.runAll(CachePolicies.policyNames, capacity, trace, { timelineWindows: 20 });
+    // Use 50 timeline windows so scan bursts and stampede miss storms are
+    // visible as sharp drops instead of being averaged flat over 500-req windows.
+    var results = CacheSim.runAll(CachePolicies.policyNames, capacity, trace, { timelineWindows: 50 });
     state.lastResults = results;
     state.lastMRCs = null;
 
+    renderRecommendationBanner(results);
     renderComparisonTable(results);
     renderTimelineChart(results);
     renderHeatmap(results[0]); // heatmap is workload-level, same keys for all policies
@@ -184,7 +194,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Comparison table
+  // Recommendation banner + comparison table
   // ---------------------------------------------------------------------------
 
   function formatBytes(b) {
@@ -194,15 +204,65 @@
     return b + ' B';
   }
 
+  function computeRecommendation(results) {
+    if (!results || results.length === 0) return null;
+    var sorted = results.slice().sort(function (a, b) { return b.hitRate - a.hitRate; });
+    var winner = sorted[0];
+    var lru = null;
+    results.forEach(function (r) { if (r.policy === 'LRU') lru = r; });
+    var baseline = lru || sorted[sorted.length - 1];
+    var hitDelta = (winner.hitRate - baseline.hitRate) * 100;
+    var latDelta = baseline.avgLatencyMs > 0
+      ? ((baseline.avgLatencyMs - winner.avgLatencyMs) / baseline.avgLatencyMs) * 100
+      : 0;
+    return {
+      winner: winner.policy,
+      baseline: baseline.policy,
+      hitDeltaPts: hitDelta,
+      latencyDeltaPct: latDelta,
+    };
+  }
+
+  function recommendationText(rec) {
+    if (!rec) return '';
+    var parts = [];
+    parts.push('Best for this trace: ' + rec.winner);
+    if (rec.hitDeltaPts > 0.05) {
+      parts.push('(+' + rec.hitDeltaPts.toFixed(1) + ' pts hit rate over ' + rec.baseline);
+    } else {
+      parts.push('(matches ' + rec.baseline + ' on hit rate');
+    }
+    if (rec.latencyDeltaPct > 0.05) {
+      parts.push(', -' + rec.latencyDeltaPct.toFixed(1) + '% avg latency)');
+    } else {
+      parts.push(')');
+    }
+    return parts.join('');
+  }
+
+  function renderRecommendationBanner(results) {
+    var banner = $('recommendation-banner');
+    if (!banner) return;
+    var rec = computeRecommendation(results);
+    state.lastRecommendation = rec;
+    if (!rec) { banner.textContent = ''; banner.hidden = true; return; }
+    banner.hidden = false;
+    banner.innerHTML = '';
+    var main = el('span', { className: 'rec-policy', textContent: recommendationText(rec) });
+    banner.appendChild(main);
+  }
+
   function renderComparisonTable(results) {
     var tbody = $('comparison-tbody');
     tbody.innerHTML = '';
 
     // Sort by hit rate descending
     var sorted = results.slice().sort(function (a, b) { return b.hitRate - a.hitRate; });
+    var highlight = state.lastHighlight || [];
 
     sorted.forEach(function (r) {
       var tr = el('tr');
+      if (highlight.indexOf(r.policy) !== -1) tr.className = 'row-highlight';
       var pct = (r.hitRate * 100).toFixed(1);
       var barWidth = Math.max(2, r.hitRate * 80);
 
@@ -222,8 +282,7 @@
       tr.appendChild(el('td', { textContent: r.originReadsAvoided.toLocaleString() }));
       tr.appendChild(el('td', { textContent: formatBytes(r.bytesSaved) }));
       tr.appendChild(el('td', { textContent: r.costSavedMs.toFixed(0) + ' ms' }));
-      tr.appendChild(el('td', { textContent: r.p50LatencyMs.toFixed(3) + ' ms' }));
-      tr.appendChild(el('td', { textContent: r.p95LatencyMs.toFixed(3) + ' ms' }));
+      tr.appendChild(el('td', { textContent: r.avgLatencyMs.toFixed(3) + ' ms' }));
       tbody.appendChild(tr);
     });
   }
@@ -258,7 +317,7 @@
 
     // X axis label
     var xLabel = svgEl('text', { x: padL + innerW / 2, y: H - 8, 'text-anchor': 'middle', class: 'chart-label' });
-    xLabel.textContent = 'Trace progression (5% windows)';
+    xLabel.textContent = 'Trace progression (' + nWindows + ' windows)';
     svg.appendChild(xLabel);
 
     // Lines per policy
@@ -310,17 +369,19 @@
 
     // X labels (capacity)
     var xLabel = svgEl('text', { x: padL + innerW / 2, y: H - 8, 'text-anchor': 'middle', class: 'chart-label' });
-    xLabel.textContent = 'Cache capacity (entries): ' + minCap + ' — ' + maxCap;
+    xLabel.textContent = 'Cache capacity (entries): ' + minCap + ' to ' + maxCap + ' (miss ratio, lower is better)';
     svg.appendChild(xLabel);
 
-    // Lines per policy
+    // Lines per policy - plot true Miss Ratio (1 - hitRate), lower is better.
+    // This is the standard MRC convention: miss ratio decreases as capacity grows.
     CachePolicies.policyNames.forEach(function (name) {
       var data = mrcData.data[name];
       if (!data) return;
       var color = POLICY_COLORS[name] || '#888';
       var points = data.map(function (d) {
         var x = padL + ((d.capacity - minCap) / capRange) * innerW;
-        var y = padT + innerH * (1 - d.hitRate);
+        var missRatio = 1 - d.hitRate;
+        var y = padT + innerH * (1 - missRatio);
         return x.toFixed(1) + ',' + y.toFixed(1);
       });
       svg.appendChild(svgEl('polyline', { points: points.join(' '), class: 'chart-line', stroke: color }));
@@ -381,6 +442,7 @@
       capacity: state.lastCapacity,
       traceLength: state.lastTrace ? state.lastTrace.length : 0,
       costModel: CacheSim.COST_MODEL,
+      recommendation: state.lastRecommendation || computeRecommendation(state.lastResults),
       results: state.lastResults.map(function (r) {
         return {
           policy: r.policy,
@@ -393,6 +455,7 @@
           originReadsAvoided: r.originReadsAvoided,
           bytesSaved: r.bytesSaved,
           costSavedMs: r.costSavedMs,
+          avgLatencyMs: r.avgLatencyMs,
           p50LatencyMs: r.p50LatencyMs,
           p95LatencyMs: r.p95LatencyMs,
           distinctKeys: r.distinctKeys,
@@ -405,6 +468,7 @@
 
   function exportMarkdown() {
     if (!state.lastResults) return;
+    var rec = state.lastRecommendation || computeRecommendation(state.lastResults);
     var lines = [];
     lines.push('# CacheSentry Simulation Report');
     lines.push('');
@@ -415,9 +479,15 @@
     lines.push('- **Trace length:** ' + (state.lastTrace ? state.lastTrace.length : 0) + ' requests');
     lines.push('- **Generated:** ' + new Date().toISOString());
     lines.push('');
+    if (rec) {
+      lines.push('## Recommendation');
+      lines.push('');
+      lines.push('**' + recommendationText(rec) + '**');
+      lines.push('');
+    }
     lines.push('## Policy Comparison');
     lines.push('');
-    lines.push('| Policy | Hit Rate | Miss Rate | Evictions | Ghost Hits | Origin Reads Avoided | Bytes Saved | Cost Saved | p95 Latency |');
+    lines.push('| Policy | Hit Rate | Miss Rate | Evictions | Ghost Hits | Origin Reads Avoided | Bytes Saved | Cost Saved | Avg Latency |');
     lines.push('|--------|----------|-----------|-----------|------------|---------------------|-------------|------------|-------------|');
     var sorted = state.lastResults.slice().sort(function (a, b) { return b.hitRate - a.hitRate; });
     sorted.forEach(function (r) {
@@ -429,12 +499,12 @@
         ' | ' + r.originReadsAvoided +
         ' | ' + formatBytes(r.bytesSaved) +
         ' | ' + r.costSavedMs.toFixed(0) + ' ms' +
-        ' | ' + r.p95LatencyMs.toFixed(3) + ' ms |');
+        ' | ' + r.avgLatencyMs.toFixed(3) + ' ms |');
     });
     lines.push('');
     lines.push('---');
     lines.push('');
-    lines.push('*Generated by CacheSentry — an offline-first cache eviction observability workbench. AI-assisted development disclosed in README.md.*');
+    lines.push('*Generated by CacheSentry - an offline-first cache eviction observability workbench. AI-assisted development disclosed in README.md.*');
     downloadFile(lines.join('\n'), 'cachesentry-report.md', 'text/markdown');
   }
 
@@ -451,98 +521,139 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Guided Judge Demo
+  // Guided Judge Demo (manual Next/Prev, no auto-advance)
   // ---------------------------------------------------------------------------
+
+  function buildDemoSteps() {
+    return [
+      {
+        title: 'Step 1: Full-Table Scan - LRU Collapses',
+        desc: 'A database full-table scan flushes the cache with one-time sequential keys every 250 requests. LRU has no defense: each scan evicts the entire hot set, and the hit rate craters. Watch the timeline chart - LRU (indigo) drops sharply during each scan window while the hot set is evicted.',
+        workload: 'fullTableScan',
+        params: { seed: 42, n: 10000, keySpace: 5000, hotSetSize: 50, scanInterval: 250 },
+        capacity: 200,
+        highlight: ['LRU'],
+      },
+      {
+        title: 'Step 2: Same Trace - S3-FIFO & ARC Resist',
+        desc: 'The identical scan trace, but now look at S3-FIFO (purple) and ARC (cyan) - highlighted in the table. S3-FIFO filters one-time scan keys through its small queue before they reach main. ARC uses ghost lists to detect the scan pattern. Both keep the hot set cached while LRU collapses. The hit-rate gap is dramatic.',
+        workload: 'fullTableScan',
+        params: { seed: 42, n: 10000, keySpace: 5000, hotSetSize: 50, scanInterval: 250 },
+        capacity: 200,
+        highlight: ['S3-FIFO', 'ARC'],
+        computeMRC: true,
+      },
+      {
+        title: 'Step 3: Thundering Herd - Real Miss Storm',
+        desc: 'A TTL expiry stampede: between bursts, cold keys flush the hot set from the cache (simulating simultaneous expiry). When the next burst hits, every hot key request is a real miss. Watch the timeline - recency-based policies like LRU and FIFO suffer a miss wall each cycle, while frequency-aware policies absorb the storm.',
+        workload: 'stampede',
+        params: { seed: 42, n: 10000, keySpace: 500, hotSize: 80, expiryInterval: 400 },
+        capacity: 200,
+        highlight: ['LRU', 'LFU'],
+      },
+      {
+        title: 'Step 4: Zipfian Baseline - All Policies Shine',
+        desc: 'A realistic Zipfian web API workload with no scans or stampedes. All six policies perform well because the hot set fits comfortably in cache. This is the baseline: the differences between policies only emerge under stress (Steps 1-3). Use this as the control when evaluating the scan and stampede results.',
+        workload: 'zipfian',
+        params: { seed: 42, n: 10000, keySpace: 1000, alpha: 1.0 },
+        capacity: 200,
+        highlight: [],
+      },
+    ];
+  }
+
+  function renderDemoStep(idx) {
+    var steps = state.demoSteps;
+    var stepsList = $('demo-steps');
+    var counter = $('demo-step-counter');
+    stepsList.innerHTML = '';
+
+    steps.forEach(function (s, i) {
+      var li = el('li', { className: i === idx ? 'active' : '' });
+      li.appendChild(el('strong', { textContent: s.title + ': ' }));
+      li.appendChild(document.createTextNode(s.desc));
+      stepsList.appendChild(li);
+    });
+
+    if (counter) {
+      counter.textContent = 'Step ' + (idx + 1) + ' of ' + steps.length;
+    }
+
+    var prevBtn = $('demo-prev');
+    var nextBtn = $('demo-next');
+    if (prevBtn) prevBtn.disabled = idx <= 0;
+    if (nextBtn) {
+      nextBtn.disabled = idx >= steps.length - 1;
+      nextBtn.textContent = idx >= steps.length - 1 ? 'Done' : 'Next';
+    }
+  }
+
+  function executeDemoStep(idx) {
+    var steps = state.demoSteps;
+    if (idx < 0 || idx >= steps.length) return;
+
+    state.demoStepIndex = idx;
+    renderDemoStep(idx);
+    var s = steps[idx];
+
+    // Configure UI to match this step
+    $('workload-select').value = s.workload;
+    renderWorkloadParams();
+    Object.keys(s.params).forEach(function (k) {
+      var input = $('param-' + k);
+      if (input) input.value = s.params[k];
+    });
+    $('capacity-input').value = s.capacity;
+
+    // Set highlight BEFORE running so the table renders with highlights
+    state.lastHighlight = s.highlight || [];
+
+    // Run the simulation (renders table with highlight already set)
+    runSimulation();
+
+    // Auto-compute MRC on steps that request it
+    if (s.computeMRC) {
+      computeMRC();
+    }
+  }
 
   function runGuidedDemo() {
     if (state.demoRunning) return;
     state.demoRunning = true;
+    state.demoSteps = buildDemoSteps();
+    state.demoStepIndex = 0;
 
     var narration = $('demo-narration');
-    var stepsList = $('demo-steps');
     narration.hidden = false;
-    stepsList.innerHTML = '';
 
-    var steps = [
-      {
-        title: 'Step 1: Full-Table Scan vs LRU',
-        desc: 'Running a database full-table scan workload. Watch how LRU hit rate collapses when sequential scans flush the cache with one-time keys.',
-        workload: 'fullTableScan',
-        params: { seed: 42, n: 10000, keySpace: 5000, hotSetSize: 50, scanInterval: 500 },
-        capacity: 200,
-      },
-      {
-        title: 'Step 2: ARC & S3-FIFO Resist the Scan',
-        desc: 'The same trace against ARC and S3-FIFO. Their ghost lists and frequency counters identify one-time scan keys and protect the hot set. Compare the hit rates in the table above.',
-        workload: 'fullTableScan',
-        params: { seed: 42, n: 10000, keySpace: 5000, hotSetSize: 50, scanInterval: 500 },
-        capacity: 200,
-        highlight: ['ARC', 'S3-FIFO'],
-      },
-      {
-        title: 'Step 3: Thundering Herd / Stampede Impact',
-        desc: 'Now a TTL expiry stampede: all hot keys expire simultaneously and are re-requested in a burst. Observe how different policies absorb the miss storm.',
-        workload: 'stampede',
-        params: { seed: 42, n: 10000, keySpace: 500, hotSize: 80, expiryInterval: 300 },
-        capacity: 200,
-      },
-      {
-        title: 'Step 4: Zipfian Baseline',
-        desc: 'Finally, a realistic Zipfian web API workload. All policies perform well here — the differences emerge under stress. This is the baseline for comparison.',
-        workload: 'zipfian',
-        params: { seed: 42, n: 10000, keySpace: 1000, alpha: 1.0 },
-        capacity: 200,
-      },
-    ];
+    executeDemoStep(0);
+  }
 
-    var currentStep = 0;
-
-    function renderStep(idx) {
-      stepsList.innerHTML = '';
-      steps.forEach(function (s, i) {
-        var li = el('li', { className: i === idx ? 'active' : '' });
-        li.appendChild(el('strong', { textContent: s.title + ' — ' }));
-        li.appendChild(document.createTextNode(s.desc));
-        stepsList.appendChild(li);
-      });
+  function demoNext() {
+    if (!state.demoSteps) return;
+    var next = state.demoStepIndex + 1;
+    if (next >= state.demoSteps.length) {
+      // Demo complete
+      state.demoRunning = false;
+      var stepsList = $('demo-steps');
+      var done = el('li', { className: 'active' });
+      done.appendChild(el('strong', { textContent: 'Demo complete. ' }));
+      done.appendChild(document.createTextNode('Use the controls above to explore other workloads, adjust capacity, compute MRCs, or export reports.'));
+      stepsList.appendChild(done);
+      var counter = $('demo-step-counter');
+      if (counter) counter.textContent = 'All ' + state.demoSteps.length + ' steps complete';
+      var nextBtn = $('demo-next');
+      if (nextBtn) nextBtn.disabled = true;
+      return;
     }
+    executeDemoStep(next);
+  }
 
-    function executeStep(idx) {
-      if (idx >= steps.length) {
-        state.demoRunning = false;
-        renderStep(-1);
-        var done = el('li', { className: 'active' });
-        done.appendChild(el('strong', { textContent: 'Demo complete. ' }));
-        done.appendChild(document.createTextNode('Use the controls above to explore other workloads, adjust capacity, compute MRCs, or export reports.'));
-        stepsList.appendChild(done);
-        return;
-      }
-
-      renderStep(idx);
-      var s = steps[idx];
-
-      // Configure UI to match this step
-      $('workload-select').value = s.workload;
-      renderWorkloadParams();
-      Object.keys(s.params).forEach(function (k) {
-        var input = $('param-' + k);
-        if (input) input.value = s.params[k];
-      });
-      $('capacity-input').value = s.capacity;
-
-      // Run the simulation
-      runSimulation();
-
-      // Auto-compute MRC on the scan step to show the curve divergence
-      if (idx === 1) {
-        setTimeout(function () { computeMRC(); }, 300);
-      }
-
-      currentStep = idx + 1;
-      setTimeout(function () { executeStep(currentStep); }, 2500);
-    }
-
-    executeStep(0);
+  function demoPrev() {
+    if (!state.demoSteps) return;
+    var prev = state.demoStepIndex - 1;
+    if (prev < 0) return;
+    executeDemoStep(prev);
   }
 
   // ---------------------------------------------------------------------------
@@ -563,9 +674,14 @@
     initTheme();
     initWorkloadSelect();
 
-    $('run-sim').addEventListener('click', runSimulation);
+    $('run-sim').addEventListener('click', function () {
+      state.lastHighlight = null;
+      runSimulation();
+    });
     $('run-mrc').addEventListener('click', computeMRC);
     $('run-demo').addEventListener('click', runGuidedDemo);
+    $('demo-prev').addEventListener('click', demoPrev);
+    $('demo-next').addEventListener('click', demoNext);
     $('export-json').addEventListener('click', exportJSON);
     $('export-md').addEventListener('click', exportMarkdown);
 

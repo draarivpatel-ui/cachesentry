@@ -3,7 +3,8 @@
  * Caches all app shell resources on install. No external requests.
  */
 
-var CACHE_NAME = 'cachesentry-v1';
+var CACHE_NAME = 'cachesentry-v2';
+var CACHE_PREFIX = 'cachesentry-';
 var APP_SHELL = [
   './',
   './index.html',
@@ -28,8 +29,9 @@ self.addEventListener('activate', function (event) {
   event.waitUntil(
     caches.keys().then(function (names) {
       return Promise.all(
-        names.filter(function (n) { return n !== CACHE_NAME; })
-          .map(function (n) { return caches.delete(n); })
+        names.filter(function (n) {
+          return n !== CACHE_NAME && n.indexOf(CACHE_PREFIX) === 0;
+        }).map(function (n) { return caches.delete(n); })
       );
     })
   );
