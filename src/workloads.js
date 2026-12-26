@@ -79,15 +79,15 @@
    * A sequential scan reads every row once, polluting the cache with
    * one-time-access keys. LRU collapses here; ARC and S3-FIFO resist.
    * Interleaves periodic hot-key access to show scan resistance.
-   * scanInterval is clamped to >= 200 to prevent degenerate trace shapes
-   * where scan bursts dominate the entire trace.
+   * scanInterval is clamped to >= 250 to prevent degenerate trace shapes
+   * where 200-op scan bursts dominate the entire trace.
    */
   function fullTableScan(seed, n, keySpace, hotSetSize, scanInterval) {
     if (n === undefined) n = 10000;
     if (keySpace === undefined) keySpace = 5000;
     if (hotSetSize === undefined) hotSetSize = 50;
     if (scanInterval === undefined) scanInterval = 500;
-    scanInterval = Math.max(200, Math.floor(scanInterval));
+    scanInterval = Math.max(250, Math.floor(scanInterval));
     const rand = mulberry32(seed);
     const keys = [];
     let scanPos = 0;
@@ -247,7 +247,7 @@
         { name: 'n', label: 'Requests', type: 'number', default: 10000, min: 100, max: 100000 },
         { name: 'keySpace', label: 'Total Rows', type: 'number', default: 5000, min: 100, max: 100000 },
         { name: 'hotSetSize', label: 'Hot Set Size', type: 'number', default: 50, min: 5, max: 5000 },
-        { name: 'scanInterval', label: 'Scan Every', type: 'number', default: 500, min: 200, max: 5000 },
+        { name: 'scanInterval', label: 'Scan Every', type: 'number', default: 500, min: 250, max: 5000 },
       ],
       generate: function (params) {
         return fullTableScan(

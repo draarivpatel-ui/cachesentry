@@ -131,12 +131,6 @@
         bucket.delete(key);
         if (bucket.size === 0) {
           freqToKeys.delete(freq);
-          if (minFreq === freq) {
-            // minFreq pointer must advance to the next populated bucket
-            minFreq = freq + 1;
-            while (minFreq <= capacity + 1 && !freqToKeys.has(minFreq)) minFreq++;
-            if (!freqToKeys.has(minFreq)) minFreq = freq; // safety: no buckets left
-          }
         }
       }
       keyToFreq.delete(key);
@@ -152,8 +146,6 @@
         // re-inserting at the end of the new bucket makes it the most recently used)
         removeFromFreqBucket(key, oldFreq);
         addToFreqBucket(key, newFreq);
-        // If we emptied the minFreq bucket, minFreq was already advanced above.
-        // If oldFreq was minFreq and the bucket still has keys, minFreq stays.
         if (oldFreq === minFreq && !freqToKeys.has(oldFreq)) {
           minFreq = newFreq;
         }
@@ -457,10 +449,10 @@
       }
 
       // Case IV: completely new key (not in T1, T2, B1, or B2)
-      // Paper Case IV:
+      // Paper Case IV (Megiddo & Modha FAST 2003 Figure 4):
       //   if |T1| + |B1| == c:
       //     if |T1| < c: delete LRU in B1, then REPLACE
-      //     else:        delete LRU in T1, move to MRU in B1
+      //     else:        delete LRU in T1 (do not insert into B1)
       //   else if |T1| + |B1| < c:
       //     if |T1|+|T2|+|B1|+|B2| >= 2c: delete LRU in B2
       //     REPLACE
@@ -476,11 +468,10 @@
             B1.delete(b1Oldest);
             evicted = replace(false);
           } else {
-            // T1 is exactly full (|T1| = c, |B1| = 0): evict LRU of T1 into B1
+            // T1 is exactly full (|T1| = c, |B1| = 0): delete LRU of T1
+            // without inserting into B1 to preserve |T1| + |B1| <= c
             evicted = T1.keys().next().value;
             T1.delete(evicted);
-            B1.set(evicted, true);
-            trimGhost(B1);
             stats.evictions++;
           }
         } else {

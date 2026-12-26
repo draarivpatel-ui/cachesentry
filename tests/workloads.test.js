@@ -164,6 +164,14 @@ describe('fullTableScan workload', () => {
     const keys = W.fullTableScan(42);
     assert.strictEqual(keys.length, 10000);
   });
+
+  test('scanInterval is clamped to >= 250 so hot keys stay active after scan bursts', () => {
+    const keys = W.fullTableScan(42, 1000, 5000, 50, 100);
+    const tail = keys.slice(450);
+    assert.ok(tail.some((k) => k.startsWith('hot:')), 'hot keys must remain active between 200-op scan bursts');
+    const scanParam = W.workloads.fullTableScan.params.find((p) => p.name === 'scanInterval');
+    assert.strictEqual(scanParam.min, 250);
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -195,7 +195,8 @@
     renderRecommendationBanner(results);
     renderComparisonTable(results);
     renderTimelineChart(results);
-    renderHeatmap(results[0]); // heatmap is workload-level, same keys for all policies
+    var winningResult = results.slice().sort(function (a, b) { return b.hitRate - a.hitRate; })[0];
+    renderHeatmap(winningResult);
     $('mrc-chart').innerHTML = '';
     $('mrc-chart').appendChild(svgEl('text', { x: 20, y: 30, class: 'chart-label', textContent: 'Click "Compute MRC" to generate the miss ratio curve.' }));
     $('mrc-sizing').hidden = true;
@@ -446,7 +447,7 @@
 
   /**
    * Knee-finder: compute a concrete sizing recommendation from MRC data.
-   * Finds the minimum capacity at which the best policy reaches >= 95% hit rate.
+   * Scans all policies to find the smallest capacity reaching >= 95% hit rate.
    * If no policy reaches 95%, reports the best achieved hit rate and its capacity.
    */
   function renderSizingRecommendation(mrcData) {
@@ -456,45 +457,43 @@
     container.innerHTML = '';
 
     var TARGET = 0.95;
-    var capacities = mrcData.capacities;
-    var bestPolicy = null;
-    var bestCap = null;
-    var bestRate = 0;
+    var bestKnee = null;
+    var bestOverall = null;
 
-    // Find the policy with the highest hit rate at the largest capacity
     CachePolicies.policyNames.forEach(function (name) {
       var data = mrcData.data[name];
       if (!data || data.length === 0) return;
-      var last = data[data.length - 1];
-      if (last.hitRate > bestRate) {
-        bestRate = last.hitRate;
-        bestPolicy = name;
+      for (var i = 0; i < data.length; i++) {
+        var entry = data[i];
+        if (entry.hitRate >= TARGET) {
+          if (
+            !bestKnee ||
+            entry.capacity < bestKnee.capacity ||
+            (entry.capacity === bestKnee.capacity && entry.hitRate > bestKnee.hitRate)
+          ) {
+            bestKnee = { policy: name, capacity: entry.capacity, hitRate: entry.hitRate };
+          }
+        }
+        if (
+          !bestOverall ||
+          entry.hitRate > bestOverall.hitRate ||
+          (entry.hitRate === bestOverall.hitRate && entry.capacity < bestOverall.capacity)
+        ) {
+          bestOverall = { policy: name, capacity: entry.capacity, hitRate: entry.hitRate };
+        }
       }
     });
 
-    // Find minimum capacity where the best policy hits >= TARGET
     var sizingText = '';
-    if (bestPolicy) {
-      var data = mrcData.data[bestPolicy];
-      var kneeCap = null;
-      for (var i = 0; i < data.length; i++) {
-        if (data[i].hitRate >= TARGET) {
-          kneeCap = data[i].capacity;
-          break;
-        }
-      }
-      if (kneeCap !== null) {
-        sizingText = 'Sizing decision: minimum capacity for >= ' + (TARGET * 100) + '% hit rate is ' +
-          kneeCap.toLocaleString() + ' entries using ' + bestPolicy +
-          (PRODUCTION_MAPPING[bestPolicy] ? ' (' + PRODUCTION_MAPPING[bestPolicy] + ')' : '');
-      } else {
-        // Best achieved below target
-        var maxEntry = data[data.length - 1];
-        sizingText = 'Sizing decision: best achieved hit rate is ' + (maxEntry.hitRate * 100).toFixed(1) +
-          '% at ' + maxEntry.capacity.toLocaleString() + ' entries using ' + bestPolicy +
-          ' (target ' + (TARGET * 100) + '% not reached in scanned range)' +
-          (PRODUCTION_MAPPING[bestPolicy] ? ' (' + PRODUCTION_MAPPING[bestPolicy] + ')' : '');
-      }
+    if (bestKnee) {
+      sizingText = 'Sizing decision: minimum capacity for >= ' + (TARGET * 100) + '% hit rate is ' +
+        bestKnee.capacity.toLocaleString() + ' entries using ' + bestKnee.policy +
+        (PRODUCTION_MAPPING[bestKnee.policy] ? ' (' + PRODUCTION_MAPPING[bestKnee.policy] + ')' : '');
+    } else if (bestOverall) {
+      sizingText = 'Sizing decision: best achieved hit rate is ' + (bestOverall.hitRate * 100).toFixed(1) +
+        '% at ' + bestOverall.capacity.toLocaleString() + ' entries using ' + bestOverall.policy +
+        ' (target ' + (TARGET * 100) + '% not reached in scanned range)' +
+        (PRODUCTION_MAPPING[bestOverall.policy] ? ' (' + PRODUCTION_MAPPING[bestOverall.policy] + ')' : '');
     }
 
     container.textContent = sizingText;
@@ -520,7 +519,12 @@
   // ---------------------------------------------------------------------------
 
   function renderHeatmap(result) {
+    var caption = $('heatmap-caption');
+    if (caption) {
+      caption.textContent = 'Top 20 Keys (Hits vs Misses, ' + result.policy + ')';
+    }
     var container = $('heatmap');
+    container.setAttribute('aria-label', 'Stacked bar chart of hits vs misses for top 20 keys (' + result.policy + ')');
     container.innerHTML = '';
     var topKeys = result.topKeys.slice(0, 20);
     var maxCount = topKeys.length > 0 ? topKeys[0].count : 1;
@@ -548,10 +552,8 @@
 
     // Legend for hit/miss colors
     var legend = el('div', { className: 'heatmap-legend' });
-    legend.appendChild(el('span', { className: 'heatmap-legend-item' }));
     var hitSwatch = el('span', { className: 'heatmap-swatch heatmap-swatch-hit' });
     var missSwatch = el('span', { className: 'heatmap-swatch heatmap-swatch-miss' });
-    legend.innerHTML = '';
     var hitItem = el('span', { className: 'heatmap-legend-item' });
     hitItem.appendChild(hitSwatch);
     hitItem.appendChild(document.createTextNode(' Hits'));
@@ -723,7 +725,7 @@
     var nextBtn = $('demo-next');
     if (prevBtn) prevBtn.disabled = idx <= 0;
     if (nextBtn) {
-      nextBtn.disabled = idx >= steps.length - 1;
+      nextBtn.disabled = false;
       nextBtn.textContent = idx >= steps.length - 1 ? 'Done' : 'Next';
     }
   }
@@ -758,7 +760,6 @@
   }
 
   function runInteractiveDemo() {
-    if (state.demoRunning) return;
     state.demoRunning = true;
     state.demoSteps = buildDemoSteps();
     state.demoStepIndex = 0;
@@ -849,6 +850,7 @@
     document.addEventListener('keydown', function (e) {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
+        state.lastHighlight = null;
         runSimulation();
       }
     });

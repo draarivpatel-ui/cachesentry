@@ -17,7 +17,7 @@ Built for **GenHacks 2026** (`https://genhacks-open.devpost.com/`).
 > - **Claude** (AI assistant by Anthropic)
 > - **Gemini** (AI assistant by Google)
 >
-> The project is a solo-developer submission. An automated test suite of 214 deterministic unit tests validates correctness of the simulation engines, workload generators, and policy implementations. All test counts in this document were verified by running `npm test` in this repository.
+> The project is a solo-developer submission. An automated test suite of 217 deterministic unit tests validates correctness of the simulation engines, workload generators, and policy implementations. All test counts in this document were verified by running `npm test` in this repository.
 
 ---
 
@@ -53,7 +53,7 @@ Everything runs **100% client-side**. No server, no external API calls, no telem
 | Workload | Description |
 |----------|-------------|
 | **Zipfian Web API** | Skewed hot keys - a few keys get most requests (realistic web/API). Alpha controls skewness. |
-| **Database Full-Table Scan** | Periodic sequential scans flush the cache with one-time keys. LRU collapses; ARC and S3-FIFO resist. Scan interval clamped to >= 200. |
+| **Database Full-Table Scan** | Periodic sequential scans flush the cache with one-time keys. LRU collapses; ARC and S3-FIFO resist. Scan interval clamped to >= 250. |
 | **Shifting Hotspot** | Working-set phase change mid-trace. Hot keys move to a disjoint range halfway through. |
 | **Thundering Herd / Stampede** | TTL expiry burst - cold keys flush the hot set between bursts, then all hot keys are re-requested at once, causing a real miss storm. |
 | **Custom Trace** | Paste your own key sequence, CSV, or Redis-style `GET key` logs. |
@@ -109,7 +109,7 @@ Then open `http://localhost:8080` (or the subpath where you placed the files).
 ```bash
 npm test
 # Runs: node --test tests/
-# 214 deterministic unit tests across 4 test files
+# 217 deterministic unit tests across 4 test files
 ```
 
 ### Run Pre-Submission Checks
@@ -152,14 +152,14 @@ cachesentry-genhacks/
 
 ## Testing
 
-**214 deterministic unit tests, 100% pass rate.** Tests cover:
+**217 deterministic unit tests, 100% pass rate.** Tests cover:
 
 - **Policy correctness**: hit/miss sequences, eviction order, capacity constraints, determinism, reset behavior
-- **LFU O(1) benchmark**: n=100,000 / capacity=50,000 completes in well under 1 second (was 30.8s with the old O(capacity) scan)
-- **ARC internals**: T1/T2 promotion, B1/B2 ghost hits, adaptive `p` parameter (real-valued delta per Megiddo & Modha), list size invariants, hand-computed reference traces
+- **LFU O(1) benchmark & differential tests**: n=100,000 / capacity=50,000 with >15,000 evictions completes in under 100ms (was 30.8s with the old O(capacity) scan); 0 hit/eviction mismatches vs reference O(n) LFU across capacities [1, 2, 3, 5, 10, 50]
+- **ARC internals**: T1/T2 promotion, B1/B2 ghost hits, adaptive `p` parameter (real-valued delta per Megiddo & Modha), canonical FAST 2003 Case IV `|T1|+|B1| <= c` and total `<= 2c` differential invariant tests with 0 violations and 0 mismatches, hand-computed reference traces
 - **S3-FIFO internals**: small/main/ghost queue behavior, graduation, ghost hit promotion, frequency capping at 3, second-chance with freq>0 decrement-and-reinsert (SOSP 2023), hand-computed reference traces
 - **CLOCK edge cases**: decimal capacity flooring regression
-- **Workload generators**: determinism, length, key distribution, skew properties, phase shifts, burst patterns, Zipf alpha=0 uniform distribution regression, scanInterval >= 200 clamp
+- **Workload generators**: determinism, length, key distribution, skew properties, phase shifts, burst patterns, Zipf alpha=0 uniform distribution regression, scanInterval >= 250 clamp
 - **Custom trace parsing**: one-per-line, CSV, Redis-style logs, mixed formats, CRLF, empty input
 - **Simulation engine**: metric correctness, cost model math, timeline windows, MRC monotonicity, top-K heatmap with per-key hit/miss split
 - **Integration**: scan resistance (ARC/S3-FIFO > LRU), full pipeline (generate -> simulate -> MRC)

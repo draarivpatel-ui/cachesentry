@@ -330,9 +330,10 @@ describe('ARC', () => {
 
   test('ghost hit in B1 increases p', () => {
     const c = CachePolicies.createARC(3);
-    // Fill T1 with a,b,c. Access d -> evicts a to B1.
-    c.access('a'); c.access('b'); c.access('c');
-    c.access('d'); // a evicted to B1
+    // Promote 'x' to T2 so |T1| < capacity when a miss triggers replace()
+    c.access('x'); c.access('x'); // T1={}, T2={x}
+    c.access('a'); c.access('b'); // T1={a,b}, T2={x}
+    c.access('c'); // Case IV.B: replace(false) evicts 'a' from T1 to B1
     const pBefore = c.getStats().p;
     c.access('a'); // ghost hit in B1 -> p increases
     const pAfter = c.getStats().p;
@@ -429,10 +430,13 @@ describe('ARC', () => {
     const c = CachePolicies.createARC(5);
     let maxP = 0;
     let ghostHitsSeen = 0;
-    // Cycle through 10 distinct keys with capacity 5 - forces evictions
-    // and re-accesses that trigger ghost hits, causing p to adapt.
+    // Promote k0 to T2 so |T1| < c, then cycle through 6 keys at capacity 5
+    // (exceeds cache capacity c=5 while staying within |L1|+|T2| so evicted
+    // keys land in B1/B2 and trigger ghost hits that adapt p).
+    c.access('k0');
+    c.access('k0');
     for (let round = 0; round < 20; round++) {
-      for (let i = 0; i < 10; i++) {
+      for (let i = 0; i < 6; i++) {
         const r = c.access('k' + i);
         if (r.ghost) ghostHitsSeen++;
         maxP = Math.max(maxP, c.getStats().p);
@@ -802,19 +806,87 @@ describe('Cross-policy invariants', () => {
 // ---------------------------------------------------------------------------
 
 describe('LFU O(1) benchmark', () => {
-  test('n=100,000 capacity=50,000 completes in well under 1 second', () => {
+  test('n=100,000 capacity=50,000 with >10,000 evictions completes in well under 1 second', () => {
     const W = require('../src/workloads.js');
-    const trace = W.zipfian(42, 100000, 80000, 1.0);
+    // Uniform (alpha=0) over 100k keys guarantees >10,000 evictions at capacity 50,000
+    const trace = W.zipfian(42, 100000, 100000, 0);
     const c = CachePolicies.createLFU(50000);
     const start = process.hrtime.bigint();
     for (const k of trace) c.access(k);
     const end = process.hrtime.bigint();
     const ms = Number(end - start) / 1e6;
-    assert.ok(ms < 1000, `LFU benchmark took ${ms.toFixed(2)}ms, must be < 1000ms`);
-    // Verify correctness: hit rate should be reasonable for Zipfian
     const s = c.getStats();
-    assert.ok(s.hitRate > 0.5, `hitRate=${s.hitRate} should be > 0.5`);
+    assert.ok(s.evictions > 10000, `evictions=${s.evictions} must be > 10000`);
+    assert.ok(ms < 1000, `LFU benchmark took ${ms.toFixed(2)}ms, must be < 1000ms`);
     assert.ok(s.size <= 50000, `size=${s.size} <= 50000`);
+  });
+
+  test('O(1) LFU matches reference O(n) LFU with 0 mismatches across capacities and cap=2 minFreq repro', () => {
+    const W = require('../src/workloads.js');
+
+    function createReferenceLFU(capacity) {
+      const entries = new Map();
+      let tick = 0;
+      return {
+        access(key) {
+          tick++;
+          if (entries.has(key)) {
+            const e = entries.get(key);
+            e.freq++;
+            e.lastUsed = tick;
+            return { hit: true, evicted: null };
+          }
+          let evicted = null;
+          if (entries.size >= capacity) {
+            let bestKey = null;
+            let bestFreq = Infinity;
+            let bestTick = Infinity;
+            for (const [k, e] of entries.entries()) {
+              if (e.freq < bestFreq || (e.freq === bestFreq && e.lastUsed < bestTick)) {
+                bestFreq = e.freq;
+                bestTick = e.lastUsed;
+                bestKey = k;
+              }
+            }
+            entries.delete(bestKey);
+            evicted = bestKey;
+          }
+          entries.set(key, { freq: 1, lastUsed: tick });
+          return { hit: false, evicted };
+        },
+      };
+    }
+
+    // Specific cap=2 minFreq regression repro: a x3, b x1, b x1, a x100, c -> must evict b, NOT a
+    const reproSeq = ['a', 'a', 'a', 'b', 'b', ...Array(100).fill('a'), 'c'];
+    const reproFast = CachePolicies.createLFU(2);
+    const reproRef = createReferenceLFU(2);
+    let lastFast = null;
+    for (let i = 0; i < reproSeq.length; i++) {
+      const rFast = reproFast.access(reproSeq[i]);
+      const rRef = reproRef.access(reproSeq[i]);
+      assert.strictEqual(rFast.hit, rRef.hit, `cap=2 repro step ${i} hit mismatch`);
+      assert.strictEqual(rFast.evicted, rRef.evicted, `cap=2 repro step ${i} evicted mismatch`);
+      lastFast = rFast;
+    }
+    assert.strictEqual(lastFast.evicted, 'b', 'cap=2 repro must evict b (freq 2), not a (freq 103)');
+
+    // Differential test across capacities [1, 2, 3, 5, 10, 50] on zipfian(42, 2000, cap * 3, 1.0)
+    const caps = [1, 2, 3, 5, 10, 50];
+    let mismatches = 0;
+    for (const cap of caps) {
+      const trace = W.zipfian(42, 2000, cap * 3, 1.0);
+      const fast = CachePolicies.createLFU(cap);
+      const ref = createReferenceLFU(cap);
+      for (let i = 0; i < trace.length; i++) {
+        const rf = fast.access(trace[i]);
+        const rr = ref.access(trace[i]);
+        if (rf.hit !== rr.hit || rf.evicted !== rr.evicted) {
+          mismatches++;
+        }
+      }
+    }
+    assert.strictEqual(mismatches, 0, `expected 0 LFU hit/eviction mismatches, got ${mismatches}`);
   });
 
   test('O(1) LFU matches old O(n) LFU behavior on small traces', () => {
@@ -848,21 +920,29 @@ describe('LFU O(1) benchmark', () => {
 // ---------------------------------------------------------------------------
 
 describe('ARC hand-computed reference trace', () => {
-  test('capacity 3, trace [a,b,c,d,a,e] step-by-step', () => {
-    // Hand-computed per Megiddo & Modha FAST 2003:
+  test('capacity 3, trace [a,b,c,d,b,e,c,f,g] step-by-step (canonical FAST 2003)', () => {
+    // Hand-computed per Megiddo & Modha FAST 2003 Figure 4:
     // c=3, p=0 initially.
     //
-    // access(a): Case IV, T1+T2=0 < 3. T1={a}. miss.
-    // access(b): Case IV, T1+T2=1 < 3. T1={a,b}. miss.
-    // access(c): Case IV, T1+T2=2 < 3. T1={a,b,c}. miss.
-    // access(d): Case IV, T1+T2=3 >= 3. |T1|+|B1|=3+0=3 === c. |T1|=3 === c.
-    //   -> evict LRU of T1 (a) to B1. T1={b,c}, B1={a}. Then T1={b,c,d}. miss, evicted=a.
-    // access(a): Case II (a in B1). p = min(3, 0 + max(1, |B2|/|B1|)) = min(3, 0+max(1,0/1)) = min(3,1) = 1.
-    //   B1={}. T1+T2=3 >= 3 -> replace(false): |T1|=3 > p=1 -> evict LRU of T1 (b) to B1.
-    //   T1={c,d}, B1={b}. T2={a}. miss, ghost=true, evicted=b.
-    // access(e): Case IV, T1+T2=3 >= 3. |T1|+|B1|=2+1=3 === c. |T1|=2 < 3.
-    //   -> delete LRU of B1 (b). B1={}. replace(false): |T1|=2 > p=1 -> evict LRU of T1 (c) to B1.
-    //   T1={d}, B1={c}. T1={d,e}. T2={a}. miss, evicted=c.
+    // 1. access(a): Case IV, |T1|+|T2|=0 < 3. T1={a}. miss.
+    // 2. access(b): Case IV, |T1|+|T2|=1 < 3. T1={a,b}. miss.
+    // 3. access(c): Case IV, |T1|+|T2|=2 < 3. T1={a,b,c}. miss.
+    // 4. access(d): Case IV.A, |T1|+|B1|=3 === c, |T1|=3 === c.
+    //    Delete LRU of T1 (a) WITHOUT inserting into B1 (preserves |T1|+|B1| <= c).
+    //    T1={b,c,d}, B1={}. miss, evicted=a.
+    // 5. access(b): Case I (hit in T1). Promote b to T2. T1={c,d}, T2={b}. hit.
+    // 6. access(e): Case IV.B, |T1|+|B1|=2 < 3, total=3 < 6.
+    //    replace(false): |T1|=2 > p=0 -> evict LRU of T1 (c) to B1.
+    //    T1={d,e}, T2={b}, B1={c}. miss, evicted=c.
+    // 7. access(c): Case II (c in B1). delta=max(1, 0/1)=1, p=min(3, 0+1)=1.
+    //    B1={}. replace(false): |T1|=2 > p=1 -> evict LRU of T1 (d) to B1.
+    //    T1={e}, T2={b,c}, B1={d}. miss, ghost=true, evicted=d.
+    // 8. access(f): Case IV.B, |T1|+|B1|=1+1=2 < 3, total=4 < 6.
+    //    replace(false): |T1|=1 <= p=1 -> evict LRU of T2 (b) to B2.
+    //    T1={e,f}, T2={c}, B1={d}, B2={b}. miss, evicted=b.
+    // 9. access(g): Case IV.A, |T1|+|B1|=2+1=3 === c, |T1|=2 < 3.
+    //    Delete LRU of B1 (d), then replace(false): |T1|=2 > p=1 -> evict e to B1.
+    //    T1={f,g}, T2={c}, B1={e}, B2={b}. miss, evicted=e.
     const c = CachePolicies.createARC(3);
 
     let r = c.access('a');
@@ -873,17 +953,143 @@ describe('ARC hand-computed reference trace', () => {
     assert.strictEqual(r.hit, false); assert.strictEqual(r.evicted, null);
     r = c.access('d');
     assert.strictEqual(r.hit, false); assert.strictEqual(r.evicted, 'a');
-    r = c.access('a');
-    assert.strictEqual(r.hit, false); assert.strictEqual(r.ghost, true); assert.strictEqual(r.evicted, 'b');
-    assert.strictEqual(c.getStats().p, 1, 'p adapted to 1 after B1 ghost hit');
+    assert.strictEqual(c.getStats().b1, 0, 'Case IV.A |T1|===c must not insert evicted key into B1');
+    assert.ok(c.getStats().t1 + c.getStats().b1 <= 3, '|T1|+|B1| <= c');
+    r = c.access('b');
+    assert.strictEqual(r.hit, true); assert.strictEqual(r.evicted, null);
     r = c.access('e');
     assert.strictEqual(r.hit, false); assert.strictEqual(r.evicted, 'c');
+    r = c.access('c');
+    assert.strictEqual(r.hit, false); assert.strictEqual(r.ghost, true); assert.strictEqual(r.evicted, 'd');
+    assert.strictEqual(c.getStats().p, 1, 'p adapted to 1 after B1 ghost hit');
+    r = c.access('f');
+    assert.strictEqual(r.hit, false); assert.strictEqual(r.evicted, 'b');
+    r = c.access('g');
+    assert.strictEqual(r.hit, false); assert.strictEqual(r.evicted, 'e');
 
     const s = c.getStats();
-    assert.strictEqual(s.hits, 0);
-    assert.strictEqual(s.misses, 6);
+    assert.strictEqual(s.hits, 1);
+    assert.strictEqual(s.misses, 8);
     assert.strictEqual(s.ghostHits, 1);
-    assert.strictEqual(s.evictions, 3);
+    assert.strictEqual(s.evictions, 5);
+    assert.strictEqual(s.t1 + s.b1, 3);
+    assert.strictEqual(s.t1 + s.t2 + s.b1 + s.b2, 5);
+  });
+
+  test('ARC differential and invariant test vs canonical FAST 2003 across capacities [2, 3, 5, 10]', () => {
+    const W = require('../src/workloads.js');
+
+    // Textbook Megiddo & Modha (FAST 2003 Figure 4) reference implementation
+    function createCanonicalARC(c) {
+      const T1 = new Map();
+      const T2 = new Map();
+      const B1 = new Map();
+      const B2 = new Map();
+      let p = 0;
+
+      function replace(xInB2) {
+        if (T1.size >= 1 && ((xInB2 && T1.size === p) || T1.size > p)) {
+          const old = T1.keys().next().value;
+          T1.delete(old);
+          B1.set(old, true);
+          return old;
+        }
+        const old = T2.keys().next().value;
+        T2.delete(old);
+        B2.set(old, true);
+        return old;
+      }
+
+      return {
+        access(x) {
+          if (T1.has(x)) {
+            T1.delete(x);
+            T2.set(x, true);
+            return { hit: true, evicted: null };
+          }
+          if (T2.has(x)) {
+            T2.delete(x);
+            T2.set(x, true);
+            return { hit: true, evicted: null };
+          }
+          if (B1.has(x)) {
+            const delta1 = B1.size >= B2.size ? 1 : B2.size / B1.size;
+            p = Math.min(p + delta1, c);
+            const evicted = replace(false);
+            B1.delete(x);
+            T2.set(x, true);
+            return { hit: false, evicted };
+          }
+          if (B2.has(x)) {
+            const delta2 = B2.size >= B1.size ? 1 : B1.size / B2.size;
+            p = Math.max(p - delta2, 0);
+            const evicted = replace(true);
+            B2.delete(x);
+            T2.set(x, true);
+            return { hit: false, evicted };
+          }
+          let evicted = null;
+          if (T1.size + B1.size === c) {
+            if (T1.size < c) {
+              B1.delete(B1.keys().next().value);
+              evicted = replace(false);
+            } else {
+              evicted = T1.keys().next().value;
+              T1.delete(evicted);
+            }
+          } else {
+            const total = T1.size + B1.size + T2.size + B2.size;
+            if (total >= c) {
+              if (total === 2 * c) {
+                B2.delete(B2.keys().next().value);
+              }
+              evicted = replace(false);
+            }
+          }
+          T1.set(x, true);
+          return { hit: false, evicted };
+        },
+        sizes() {
+          return { t1: T1.size, t2: T2.size, b1: B1.size, b2: B2.size, p };
+        },
+      };
+    }
+
+    const caps = [2, 3, 5, 10];
+    let violations = 0;
+    let mismatches = 0;
+    for (const cap of caps) {
+      // Mix scan-like distinct keys (triggers Case IV.A |T1|===c) and skewed keys
+      const zipf = W.zipfian(42 + cap, 1000, cap * 3, 0.8);
+      const trace = [];
+      for (let i = 0; i < 1000; i++) {
+        trace.push(i < cap * 2 ? 'init:' + i : zipf[i]);
+      }
+      const impl = CachePolicies.createARC(cap);
+      const ref = createCanonicalARC(cap);
+      for (let i = 0; i < trace.length; i++) {
+        const ri = impl.access(trace[i]);
+        const rr = ref.access(trace[i]);
+        const s = impl.getStats();
+        const rs = ref.sizes();
+        if (s.t1 + s.b1 > cap || s.t1 + s.t2 + s.b1 + s.b2 > 2 * cap || s.t1 + s.t2 > cap) {
+          violations++;
+        }
+        if (
+          ri.hit !== rr.hit ||
+          ri.evicted !== rr.evicted ||
+          s.t1 !== rs.t1 ||
+          s.t2 !== rs.t2 ||
+          s.b1 !== rs.b1 ||
+          s.b2 !== rs.b2 ||
+          Math.abs(s.p - rs.p) > 1e-12
+        ) {
+          mismatches++;
+        }
+      }
+    }
+    assert.strictEqual(violations, 0, `expected 0 ARC invariant violations, got ${violations}`);
+    assert.strictEqual(mismatches, 0, `expected 0 canonical FAST 2003 mismatches, got ${mismatches}`);
   });
 
   test('capacity 2, trace [x,x,y,z,x] step-by-step (T1->T2 promotion)', () => {
