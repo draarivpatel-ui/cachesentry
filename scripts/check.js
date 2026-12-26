@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * CacheSentry — scripts/check.js
+ * CacheSentry - scripts/check.js
  * Pre-submission validation:
  *   1. Syntax-check all JavaScript files (node --check)
  *   2. Verify zero external URLs are loaded (no http(s):// resource references)
@@ -47,7 +47,7 @@ for (const file of jsFiles) {
     execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' });
     pass(rel);
   } catch (e) {
-    fail(rel + ' — ' + e.stderr?.toString().split('\n')[0] || e.message);
+    fail(rel + ' - ' + e.stderr?.toString().split('\n')[0] || e.message);
   }
 }
 
@@ -105,7 +105,7 @@ for (const file of scanFiles) {
       if (re.test(line)) {
         // Allow XML namespace declarations (not network requests)
         if (line.includes('www.w3.org')) continue;
-        fail(rel + ':' + (i + 1) + ' — ' + label + ' → ' + line.trim().slice(0, 100));
+        fail(rel + ':' + (i + 1) + ' - ' + label + ' -> ' + line.trim().slice(0, 100));
         externalFound = true;
       }
     }
@@ -147,7 +147,7 @@ const nojekyllPath = path.join(ROOT, '.nojekyll');
 if (fs.existsSync(nojekyllPath)) {
   pass('.nojekyll exists (GitHub Pages will serve _-prefixed files)');
 } else {
-  fail('.nojekyll is missing — GitHub Pages would skip files starting with _');
+  fail('.nojekyll is missing - GitHub Pages would skip files starting with _');
 }
 
 // ---------------------------------------------------------------------------

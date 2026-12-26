@@ -1,9 +1,9 @@
 /**
- * CacheSentry — src/workloads.js
+ * CacheSentry - src/workloads.js
  * Deterministic workload trace generators with a seeded PRNG.
  * Zero DOM dependencies. Works in browser and Node.js.
  *
- * All traces are deterministic simulations — NOT live telemetry.
+ * All traces are deterministic simulations, NOT live telemetry.
  * Same seed + same parameters always produces the identical key sequence.
  */
 
@@ -17,7 +17,7 @@
   'use strict';
 
   // ---------------------------------------------------------------------------
-  // Seeded PRNG — mulberry32 (deterministic, fast, good distribution)
+  // Seeded PRNG - mulberry32 (deterministic, fast, good distribution)
   // ---------------------------------------------------------------------------
 
   function mulberry32(seed) {
@@ -37,7 +37,7 @@
   // ---------------------------------------------------------------------------
 
   /**
-   * Zipfian Web API — skewed hot keys.
+   * Zipfian Web API - skewed hot keys.
    * A small number of keys receive the majority of requests (realistic web workload).
    * @param {number} seed - PRNG seed
    * @param {number} n - number of requests
@@ -75,16 +75,19 @@
   }
 
   /**
-   * Database Full-Table Scan — scan-pollution stress test.
+   * Database Full-Table Scan - scan-pollution stress test.
    * A sequential scan reads every row once, polluting the cache with
    * one-time-access keys. LRU collapses here; ARC and S3-FIFO resist.
    * Interleaves periodic hot-key access to show scan resistance.
+   * scanInterval is clamped to >= 200 to prevent degenerate trace shapes
+   * where scan bursts dominate the entire trace.
    */
   function fullTableScan(seed, n, keySpace, hotSetSize, scanInterval) {
     if (n === undefined) n = 10000;
     if (keySpace === undefined) keySpace = 5000;
     if (hotSetSize === undefined) hotSetSize = 50;
     if (scanInterval === undefined) scanInterval = 500;
+    scanInterval = Math.max(200, Math.floor(scanInterval));
     const rand = mulberry32(seed);
     const keys = [];
     let scanPos = 0;
@@ -110,7 +113,7 @@
   }
 
   /**
-   * Shifting Hotspot — working-set phase change mid-trace.
+   * Shifting Hotspot - working-set phase change mid-trace.
    * First half: hot keys are 0..hotSize. Second half: hot keys shift to a
    * disjoint range. Policies that adapt (ARC) recover faster than static ones.
    */
@@ -136,7 +139,7 @@
   }
 
   /**
-   * Thundering Herd / Cache Stampede — TTL expiry burst simulation.
+   * Thundering Herd / Cache Stampede - TTL expiry burst simulation.
    * Models a scenario where many keys expire simultaneously and all get
    * re-requested at once, causing a miss storm.
    *
@@ -196,7 +199,7 @@
     for (const line of lines) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      // Redis-style: "GET key" or "SET key value" — extract the key (2nd token)
+      // Redis-style: "GET key" or "SET key value" - extract the key (2nd token)
       const redisMatch = trimmed.match(/^(GET|SET|DEL|INCR|DECR|HGET|HSET)\s+(\S+)/i);
       if (redisMatch) {
         keys.push(redisMatch[2]);
@@ -220,7 +223,7 @@
   const workloads = {
     zipfian: {
       label: 'Zipfian Web API',
-      description: 'Skewed hot keys — a few keys get most requests (realistic web/API workload). Alpha controls skewness.',
+      description: 'Skewed hot keys - a few keys get most requests (realistic web/API workload). Alpha controls skewness.',
       params: [
         { name: 'seed', label: 'Seed', type: 'number', default: 42, min: 1, max: 999999 },
         { name: 'n', label: 'Requests', type: 'number', default: 10000, min: 100, max: 100000 },
@@ -244,7 +247,7 @@
         { name: 'n', label: 'Requests', type: 'number', default: 10000, min: 100, max: 100000 },
         { name: 'keySpace', label: 'Total Rows', type: 'number', default: 5000, min: 100, max: 100000 },
         { name: 'hotSetSize', label: 'Hot Set Size', type: 'number', default: 50, min: 5, max: 5000 },
-        { name: 'scanInterval', label: 'Scan Every', type: 'number', default: 500, min: 50, max: 5000 },
+        { name: 'scanInterval', label: 'Scan Every', type: 'number', default: 500, min: 200, max: 5000 },
       ],
       generate: function (params) {
         return fullTableScan(
@@ -276,7 +279,7 @@
     },
     stampede: {
       label: 'Thundering Herd / Stampede',
-      description: 'TTL expiry burst simulation. All hot keys expire simultaneously and are re-requested in a burst — a cache stampede pattern.',
+      description: 'TTL expiry burst simulation. All hot keys expire simultaneously and are re-requested in a burst - a cache stampede pattern.',
       params: [
         { name: 'seed', label: 'Seed', type: 'number', default: 42, min: 1, max: 999999 },
         { name: 'n', label: 'Requests', type: 'number', default: 10000, min: 100, max: 100000 },

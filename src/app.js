@@ -1,5 +1,5 @@
 /**
- * CacheSentry — src/app.js
+ * CacheSentry - src/app.js
  * Interactive Observability Studio UI logic.
  * Depends on: CachePolicies (policies.js), CacheWorkloads (workloads.js), CacheSim (simulate.js)
  */
@@ -14,6 +14,16 @@
     'CLOCK': '#ef4444',
     'ARC': '#06b6d4',
     'S3-FIFO': '#a855f7',
+  };
+
+  // Real-world production cache equivalents for each policy
+  var PRODUCTION_MAPPING = {
+    'LRU': 'Redis maxmemory-policy allkeys-lru',
+    'LFU': 'Redis maxmemory-policy allkeys-lfu',
+    'FIFO': 'Memcached default (LRU-ish FIFO eviction)',
+    'CLOCK': 'Linux page cache / PostgreSQL clock-sweep',
+    'ARC': 'ZFS ARC / adaptive hybrid (Megiddo & Modha FAST 2003)',
+    'S3-FIFO': 'S3-FIFO (SOSP 2023) / Meta Pelikan / Twitter Twemcache',
   };
 
   var state = {
@@ -59,6 +69,24 @@
       });
     }
     return node;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Inline status banner (replaces alert())
+  // ---------------------------------------------------------------------------
+
+  var statusTimer = null;
+
+  function showStatus(message, isError) {
+    var banner = $('status-banner');
+    if (!banner) return;
+    banner.textContent = message;
+    banner.className = isError ? 'status-banner status-error' : 'status-banner status-info';
+    banner.hidden = false;
+    if (statusTimer) clearTimeout(statusTimer);
+    statusTimer = setTimeout(function () {
+      banner.hidden = true;
+    }, isError ? 8000 : 4000);
   }
 
   // ---------------------------------------------------------------------------
@@ -150,7 +178,7 @@
     var trace = CacheWorkloads.workloads[wp.name].generate(wp.params);
 
     if (trace.length === 0) {
-      alert('Trace is empty. Please configure the workload or paste a custom trace.');
+      showStatus('Trace is empty. Please configure the workload or paste a custom trace.', true);
       return;
     }
 
@@ -170,14 +198,15 @@
     renderHeatmap(results[0]); // heatmap is workload-level, same keys for all policies
     $('mrc-chart').innerHTML = '';
     $('mrc-chart').appendChild(svgEl('text', { x: 20, y: 30, class: 'chart-label', textContent: 'Click "Compute MRC" to generate the miss ratio curve.' }));
+    $('mrc-sizing').hidden = true;
+    $('mrc-sizing').textContent = '';
 
     $('results').hidden = false;
-    $('results').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   function computeMRC() {
     if (!state.lastTrace) {
-      alert('Run a simulation first.');
+      showStatus('Run a simulation first.', true);
       return;
     }
     var capacity = state.lastCapacity;
@@ -191,6 +220,7 @@
     var mrcs = CacheSim.computeAllMRCs(CachePolicies.policyNames, state.lastTrace, capacities, { timelineWindows: 1 });
     state.lastMRCs = { capacities: capacities, data: mrcs };
     renderMRCChart(state.lastMRCs);
+    renderSizingRecommendation(state.lastMRCs);
   }
 
   // ---------------------------------------------------------------------------
@@ -220,6 +250,7 @@
       baseline: baseline.policy,
       hitDeltaPts: hitDelta,
       latencyDeltaPct: latDelta,
+      productionConfig: PRODUCTION_MAPPING[winner.policy] || '',
     };
   }
 
@@ -228,12 +259,12 @@
     var parts = [];
     parts.push('Best for this trace: ' + rec.winner);
     if (rec.hitDeltaPts > 0.05) {
-      parts.push('(+' + rec.hitDeltaPts.toFixed(1) + ' pts hit rate over ' + rec.baseline);
+      parts.push(' (+' + rec.hitDeltaPts.toFixed(1) + ' pts hit rate over ' + rec.baseline);
     } else {
-      parts.push('(matches ' + rec.baseline + ' on hit rate');
+      parts.push(' (matches ' + rec.baseline + ' on hit rate');
     }
     if (rec.latencyDeltaPct > 0.05) {
-      parts.push(', -' + rec.latencyDeltaPct.toFixed(1) + '% avg latency)');
+      parts.push(', -' + rec.latencyDeltaPct.toFixed(1) + '% modeled avg latency)');
     } else {
       parts.push(')');
     }
@@ -250,6 +281,13 @@
     banner.innerHTML = '';
     var main = el('span', { className: 'rec-policy', textContent: recommendationText(rec) });
     banner.appendChild(main);
+    if (rec.productionConfig) {
+      var prod = el('span', {
+        className: 'rec-detail',
+        textContent: '  Production equivalent: ' + rec.productionConfig,
+      });
+      banner.appendChild(prod);
+    }
   }
 
   function renderComparisonTable(results) {
@@ -337,13 +375,13 @@
   }
 
   // ---------------------------------------------------------------------------
-  // MRC chart
+  // MRC chart with capacity ticks and knee-finder sizing recommendation
   // ---------------------------------------------------------------------------
 
   function renderMRCChart(mrcData) {
     var svg = $('mrc-chart');
     svg.innerHTML = '';
-    var W = 480, H = 260, padL = 44, padR = 16, padT = 16, padB = 36;
+    var W = 480, H = 280, padL = 44, padR = 16, padT = 16, padB = 52;
     svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
 
     var innerW = W - padL - padR;
@@ -367,13 +405,29 @@
       svg.appendChild(label);
     }
 
-    // X labels (capacity)
-    var xLabel = svgEl('text', { x: padL + innerW / 2, y: H - 8, 'text-anchor': 'middle', class: 'chart-label' });
-    xLabel.textContent = 'Cache capacity (entries): ' + minCap + ' to ' + maxCap + ' (miss ratio, lower is better)';
+    // X axis capacity tick labels (crisp, positioned above the legend row)
+    var tickCount = Math.min(capacities.length, 6);
+    var tickStep = Math.max(1, Math.floor(capacities.length / tickCount));
+    for (var t = 0; t < capacities.length; t += tickStep) {
+      var cap = capacities[t];
+      var tx = padL + ((cap - minCap) / capRange) * innerW;
+      svg.appendChild(svgEl('line', { x1: tx, y1: H - padB, x2: tx, y2: H - padB + 4, class: 'chart-axis' }));
+      var tickLabel = svgEl('text', {
+        x: tx,
+        y: H - padB + 14,
+        'text-anchor': 'middle',
+        class: 'chart-label',
+      });
+      tickLabel.textContent = cap >= 1000 ? (cap / 1000).toFixed(1) + 'k' : String(cap);
+      svg.appendChild(tickLabel);
+    }
+
+    // X axis title
+    var xLabel = svgEl('text', { x: padL + innerW / 2, y: H - 6, 'text-anchor': 'middle', class: 'chart-label' });
+    xLabel.textContent = 'Cache capacity (entries), miss ratio (lower is better)';
     svg.appendChild(xLabel);
 
     // Lines per policy - plot true Miss Ratio (1 - hitRate), lower is better.
-    // This is the standard MRC convention: miss ratio decreases as capacity grows.
     CachePolicies.policyNames.forEach(function (name) {
       var data = mrcData.data[name];
       if (!data) return;
@@ -388,6 +442,63 @@
     });
 
     renderLegend(svg, CachePolicies.policyNames, W, H);
+  }
+
+  /**
+   * Knee-finder: compute a concrete sizing recommendation from MRC data.
+   * Finds the minimum capacity at which the best policy reaches >= 95% hit rate.
+   * If no policy reaches 95%, reports the best achieved hit rate and its capacity.
+   */
+  function renderSizingRecommendation(mrcData) {
+    var container = $('mrc-sizing');
+    if (!container) return;
+    container.hidden = false;
+    container.innerHTML = '';
+
+    var TARGET = 0.95;
+    var capacities = mrcData.capacities;
+    var bestPolicy = null;
+    var bestCap = null;
+    var bestRate = 0;
+
+    // Find the policy with the highest hit rate at the largest capacity
+    CachePolicies.policyNames.forEach(function (name) {
+      var data = mrcData.data[name];
+      if (!data || data.length === 0) return;
+      var last = data[data.length - 1];
+      if (last.hitRate > bestRate) {
+        bestRate = last.hitRate;
+        bestPolicy = name;
+      }
+    });
+
+    // Find minimum capacity where the best policy hits >= TARGET
+    var sizingText = '';
+    if (bestPolicy) {
+      var data = mrcData.data[bestPolicy];
+      var kneeCap = null;
+      for (var i = 0; i < data.length; i++) {
+        if (data[i].hitRate >= TARGET) {
+          kneeCap = data[i].capacity;
+          break;
+        }
+      }
+      if (kneeCap !== null) {
+        sizingText = 'Sizing decision: minimum capacity for >= ' + (TARGET * 100) + '% hit rate is ' +
+          kneeCap.toLocaleString() + ' entries using ' + bestPolicy +
+          (PRODUCTION_MAPPING[bestPolicy] ? ' (' + PRODUCTION_MAPPING[bestPolicy] + ')' : '');
+      } else {
+        // Best achieved below target
+        var maxEntry = data[data.length - 1];
+        sizingText = 'Sizing decision: best achieved hit rate is ' + (maxEntry.hitRate * 100).toFixed(1) +
+          '% at ' + maxEntry.capacity.toLocaleString() + ' entries using ' + bestPolicy +
+          ' (target ' + (TARGET * 100) + '% not reached in scanned range)' +
+          (PRODUCTION_MAPPING[bestPolicy] ? ' (' + PRODUCTION_MAPPING[bestPolicy] + ')' : '');
+      }
+    }
+
+    container.textContent = sizingText;
+    container.className = 'sizing-recommendation';
   }
 
   function renderLegend(svg, names, W, H) {
@@ -405,7 +516,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Heatmap
+  // Heatmap: Top 20 Keys (Hits vs Misses) stacked bar chart
   // ---------------------------------------------------------------------------
 
   function renderHeatmap(result) {
@@ -416,15 +527,40 @@
 
     topKeys.forEach(function (k) {
       var row = el('div', { className: 'heatmap-row' });
-      row.appendChild(el('span', { className: 'heatmap-key', textContent: k.key, title: k.key }));
+      row.appendChild(el('span', { className: 'heatmap-key', textContent: k.key, title: k.key + ' (' + k.hits + ' hits, ' + k.misses + ' misses)' }));
       var bg = el('div', { className: 'heatmap-bar-bg' });
-      var bar = el('div', { className: 'heatmap-bar' });
-      bar.style.width = ((k.count / maxCount) * 100).toFixed(1) + '%';
-      bg.appendChild(bar);
+      // Stacked bar: hits (green) + misses (red)
+      var totalWidth = (k.count / maxCount) * 100;
+      var hitPct = k.count > 0 ? (k.hits / k.count) * totalWidth : 0;
+      var missPct = k.count > 0 ? (k.misses / k.count) * totalWidth : 0;
+
+      var hitBar = el('div', { className: 'heatmap-bar heatmap-bar-hit' });
+      hitBar.style.width = hitPct.toFixed(1) + '%';
+      var missBar = el('div', { className: 'heatmap-bar heatmap-bar-miss' });
+      missBar.style.width = missPct.toFixed(1) + '%';
+
+      bg.appendChild(hitBar);
+      bg.appendChild(missBar);
       row.appendChild(bg);
       row.appendChild(el('span', { className: 'heatmap-count', textContent: k.count.toLocaleString() }));
       container.appendChild(row);
     });
+
+    // Legend for hit/miss colors
+    var legend = el('div', { className: 'heatmap-legend' });
+    legend.appendChild(el('span', { className: 'heatmap-legend-item' }));
+    var hitSwatch = el('span', { className: 'heatmap-swatch heatmap-swatch-hit' });
+    var missSwatch = el('span', { className: 'heatmap-swatch heatmap-swatch-miss' });
+    legend.innerHTML = '';
+    var hitItem = el('span', { className: 'heatmap-legend-item' });
+    hitItem.appendChild(hitSwatch);
+    hitItem.appendChild(document.createTextNode(' Hits'));
+    var missItem = el('span', { className: 'heatmap-legend-item' });
+    missItem.appendChild(missSwatch);
+    missItem.appendChild(document.createTextNode(' Misses'));
+    legend.appendChild(hitItem);
+    legend.appendChild(missItem);
+    container.appendChild(legend);
   }
 
   // ---------------------------------------------------------------------------
@@ -435,9 +571,9 @@
     if (!state.lastResults) return;
     var report = {
       tool: 'CacheSentry',
-      version: '1.0.0',
+      version: '1.1.0',
       generatedAt: new Date().toISOString(),
-      disclaimer: 'All figures are deterministic simulation outputs, not live telemetry.',
+      disclaimer: 'All figures are deterministic simulation outputs using a fixed cost model, not live telemetry.',
       workload: state.lastWorkloadName,
       capacity: state.lastCapacity,
       traceLength: state.lastTrace ? state.lastTrace.length : 0,
@@ -472,7 +608,7 @@
     var lines = [];
     lines.push('# CacheSentry Simulation Report');
     lines.push('');
-    lines.push('> **Disclaimer:** All figures are deterministic simulation outputs using a fixed cost model (origin read = 2.0ms, cache hit = 0.05ms, 1KB/entry). This is NOT live Redis or system telemetry.');
+    lines.push('> **Disclaimer:** All figures are deterministic simulation outputs using a fixed cost model (origin read = 2.0ms, cache hit = 0.05ms, 1KB/entry). This is NOT live Redis or system telemetry. Latency metrics are modeled values from a two-value step function, not measured percentiles.');
     lines.push('');
     lines.push('- **Workload:** ' + state.lastWorkloadName);
     lines.push('- **Cache capacity:** ' + state.lastCapacity + ' entries');
@@ -483,12 +619,16 @@
       lines.push('## Recommendation');
       lines.push('');
       lines.push('**' + recommendationText(rec) + '**');
+      if (rec.productionConfig) {
+        lines.push('');
+        lines.push('Production equivalent: `' + rec.productionConfig + '`');
+      }
       lines.push('');
     }
     lines.push('## Policy Comparison');
     lines.push('');
-    lines.push('| Policy | Hit Rate | Miss Rate | Evictions | Ghost Hits | Origin Reads Avoided | Bytes Saved | Cost Saved | Avg Latency |');
-    lines.push('|--------|----------|-----------|-----------|------------|---------------------|-------------|------------|-------------|');
+    lines.push('| Policy | Hit Rate | Miss Rate | Evictions | Ghost Hits | Origin Reads Avoided | Bytes Saved | Cost Saved | Modeled Avg Latency |');
+    lines.push('|--------|----------|-----------|-----------|------------|---------------------|-------------|------------|---------------------|');
     var sorted = state.lastResults.slice().sort(function (a, b) { return b.hitRate - a.hitRate; });
     sorted.forEach(function (r) {
       lines.push('| ' + r.policy +
@@ -521,7 +661,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Guided Judge Demo (manual Next/Prev, no auto-advance)
+  // Interactive Demo (manual Next/Prev, no auto-advance)
   // ---------------------------------------------------------------------------
 
   function buildDemoSteps() {
@@ -564,16 +704,16 @@
 
   function renderDemoStep(idx) {
     var steps = state.demoSteps;
-    var stepsList = $('demo-steps');
+    var narrationBox = $('demo-narration-text');
     var counter = $('demo-step-counter');
-    stepsList.innerHTML = '';
 
-    steps.forEach(function (s, i) {
-      var li = el('li', { className: i === idx ? 'active' : '' });
-      li.appendChild(el('strong', { textContent: s.title + ': ' }));
-      li.appendChild(document.createTextNode(s.desc));
-      stepsList.appendChild(li);
-    });
+    // Show ONLY the active step's narration (not a wall of all steps)
+    var s = steps[idx];
+    if (narrationBox) {
+      narrationBox.innerHTML = '';
+      narrationBox.appendChild(el('strong', { textContent: s.title + '. ' }));
+      narrationBox.appendChild(document.createTextNode(s.desc));
+    }
 
     if (counter) {
       counter.textContent = 'Step ' + (idx + 1) + ' of ' + steps.length;
@@ -617,7 +757,7 @@
     }
   }
 
-  function runGuidedDemo() {
+  function runInteractiveDemo() {
     if (state.demoRunning) return;
     state.demoRunning = true;
     state.demoSteps = buildDemoSteps();
@@ -625,6 +765,14 @@
 
     var narration = $('demo-narration');
     narration.hidden = false;
+
+    // Unhide the dismiss button now that the demo is active
+    var dismissBtn = $('dismiss-demo');
+    if (dismissBtn) dismissBtn.hidden = false;
+
+    // Update banner button text
+    var runBtn = $('run-demo');
+    if (runBtn) runBtn.textContent = 'Restart Demo';
 
     executeDemoStep(0);
   }
@@ -635,11 +783,12 @@
     if (next >= state.demoSteps.length) {
       // Demo complete
       state.demoRunning = false;
-      var stepsList = $('demo-steps');
-      var done = el('li', { className: 'active' });
-      done.appendChild(el('strong', { textContent: 'Demo complete. ' }));
-      done.appendChild(document.createTextNode('Use the controls above to explore other workloads, adjust capacity, compute MRCs, or export reports.'));
-      stepsList.appendChild(done);
+      var narrationBox = $('demo-narration-text');
+      if (narrationBox) {
+        narrationBox.innerHTML = '';
+        narrationBox.appendChild(el('strong', { textContent: 'Demo complete. ' }));
+        narrationBox.appendChild(document.createTextNode('Use the controls above to explore other workloads, adjust capacity, compute MRCs, or export reports.'));
+      }
       var counter = $('demo-step-counter');
       if (counter) counter.textContent = 'All ' + state.demoSteps.length + ' steps complete';
       var nextBtn = $('demo-next');
@@ -654,6 +803,15 @@
     var prev = state.demoStepIndex - 1;
     if (prev < 0) return;
     executeDemoStep(prev);
+  }
+
+  function dismissDemo() {
+    state.demoRunning = false;
+    state.demoSteps = null;
+    $('demo-banner').style.display = 'none';
+    $('demo-narration').hidden = true;
+    var dismissBtn = $('dismiss-demo');
+    if (dismissBtn) dismissBtn.hidden = true;
   }
 
   // ---------------------------------------------------------------------------
@@ -679,15 +837,13 @@
       runSimulation();
     });
     $('run-mrc').addEventListener('click', computeMRC);
-    $('run-demo').addEventListener('click', runGuidedDemo);
+    $('run-demo').addEventListener('click', runInteractiveDemo);
     $('demo-prev').addEventListener('click', demoPrev);
     $('demo-next').addEventListener('click', demoNext);
     $('export-json').addEventListener('click', exportJSON);
     $('export-md').addEventListener('click', exportMarkdown);
 
-    $('dismiss-demo').addEventListener('click', function () {
-      $('demo-banner').style.display = 'none';
-    });
+    $('dismiss-demo').addEventListener('click', dismissDemo);
 
     // Keyboard: Ctrl+Enter runs simulation from anywhere
     document.addEventListener('keydown', function (e) {
@@ -698,6 +854,10 @@
     });
 
     registerSW();
+
+    // P0-1: Auto-run the default simulation on startup so results and charts
+    // are immediately visible (no empty form wall).
+    runSimulation();
   }
 
   if (document.readyState === 'loading') {

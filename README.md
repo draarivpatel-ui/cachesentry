@@ -17,7 +17,7 @@ Built for **GenHacks 2026** (`https://genhacks-open.devpost.com/`).
 > - **Claude** (AI assistant by Anthropic)
 > - **Gemini** (AI assistant by Google)
 >
-> The project is a solo-developer submission. An automated test suite of 207 deterministic unit tests validates correctness of the simulation engines, workload generators, and policy implementations. All test counts in this document were verified by running `npm test` in this repository.
+> The project is a solo-developer submission. An automated test suite of 214 deterministic unit tests validates correctness of the simulation engines, workload generators, and policy implementations. All test counts in this document were verified by running `npm test` in this repository.
 
 ---
 
@@ -28,30 +28,32 @@ CacheSentry is a single-page web application that lets you:
 1. **Pick a workload** - Zipfian web API, database full-table scan, shifting hotspot, thundering herd/stampede, or paste your own custom trace
 2. **Set cache capacity** - from 1 to 100,000 entries
 3. **Run all 6 eviction policies** simultaneously on the same trace
-4. **Compare results** - hit rate, miss rate, evictions, ghost hits, origin reads avoided, bytes saved, cost saved, avg latency
-5. **Visualize** - SVG hit-rate timeline chart, miss ratio curve (MRC), and key access heatmap
-6. **Export** - JSON or Markdown report with recommendation banner
-7. **Run a guided demo** - manual step-through walkthrough showing LRU collapse under scan vs ARC/S3-FIFO resistance
+4. **Compare results** - hit rate, miss rate, evictions, ghost hits, origin reads avoided, bytes saved, cost saved, modeled avg latency
+5. **Visualize** - SVG hit-rate timeline chart, miss ratio curve (MRC) with capacity ticks and sizing recommendation, and top-20 keys hit/miss stacked bar chart
+6. **Export** - JSON or Markdown report with recommendation banner and production config mapping
+7. **Run an interactive demo** - manual step-through walkthrough showing LRU collapse under scan vs ARC/S3-FIFO resistance
 
-Everything runs **100% client-side**. No server, no external API calls, no telemetry. Works offline via service worker. Works from `file://` or any HTTP subpath.
+Everything runs **100% client-side**. No server, no external API calls, no telemetry. Works offline via service worker. Works from `file://` or any HTTP subpath. The default simulation auto-runs on page load so results are immediately visible.
 
 ## The 6 Eviction Policies
 
 | Policy | Type | Key Idea |
 |--------|------|----------|
 | **LRU** | Recency | Evicts the least recently accessed key |
-| **LFU** | Frequency | Evicts the least frequently accessed key (LRU tie-break) |
+| **LFU** | Frequency | Evicts the least frequently accessed key (LRU tie-break). O(1) bucketed implementation. |
 | **FIFO** | Insertion order | Evicts the oldest-inserted key |
 | **CLOCK** | Second-chance | Circular buffer with reference bits, approximates LRU |
-| **ARC** | Adaptive | Self-tuning recency/frequency balance with ghost lists (T1, T2, B1, B2) and adaptive parameter `p` |
-| **S3-FIFO** | Scan-resistant | Small (10%) / Main (90%) / Ghost queues; frequency counters prevent scan pollution (SOSP 2023) |
+| **ARC** | Adaptive | Self-tuning recency/frequency balance with ghost lists (T1, T2, B1, B2) and adaptive parameter `p` (FAST 2003) |
+| **S3-FIFO** | Scan-resistant | Small (10%) / Main (90%) / Ghost queues; frequency counters capped at 3 prevent scan pollution (SOSP 2023) |
 
-## The 5 Workload Generators
+## The Workload Generators
+
+4 workload generators plus custom Redis/text trace import:
 
 | Workload | Description |
 |----------|-------------|
 | **Zipfian Web API** | Skewed hot keys - a few keys get most requests (realistic web/API). Alpha controls skewness. |
-| **Database Full-Table Scan** | Periodic sequential scans flush the cache with one-time keys. LRU collapses; ARC and S3-FIFO resist. |
+| **Database Full-Table Scan** | Periodic sequential scans flush the cache with one-time keys. LRU collapses; ARC and S3-FIFO resist. Scan interval clamped to >= 200. |
 | **Shifting Hotspot** | Working-set phase change mid-trace. Hot keys move to a disjoint range halfway through. |
 | **Thundering Herd / Stampede** | TTL expiry burst - cold keys flush the hot set between bursts, then all hot keys are re-requested at once, causing a real miss storm. |
 | **Custom Trace** | Paste your own key sequence, CSV, or Redis-style `GET key` logs. |
@@ -60,7 +62,7 @@ All generators use a seeded PRNG (mulberry32) - same seed + same parameters alwa
 
 ## Cost Model
 
-All latency and cost figures are **deterministic simulation outputs**, not live telemetry:
+All latency and cost figures are **deterministic simulation outputs** from a fixed hit/miss cost model, not live telemetry:
 
 | Metric | Value |
 |--------|-------|
@@ -68,6 +70,8 @@ All latency and cost figures are **deterministic simulation outputs**, not live 
 | Cache hit latency | 0.05 ms per hit |
 | Bytes per entry | 1 KB (1024 bytes) |
 | Origin bytes per miss | 1 KB (1024 bytes) |
+
+**Honest latency labeling:** Modeled latency is a two-value step function (every access costs either 0.05ms or 2.0ms). Mean latency is the informative metric. p50/p95 "percentiles" can only ever be one of the two cost values and are not measured tail latencies.
 
 ## Quick Start
 
@@ -105,7 +109,7 @@ Then open `http://localhost:8080` (or the subpath where you placed the files).
 ```bash
 npm test
 # Runs: node --test tests/
-# 207 deterministic unit tests across 4 test files
+# 214 deterministic unit tests across 4 test files
 ```
 
 ### Run Pre-Submission Checks
@@ -124,21 +128,21 @@ cachesentry-genhacks/
 ├── index.html              # Single-page app shell
 ├── styles.css              # Light/dark theme, responsive layout
 ├── manifest.webmanifest    # PWA manifest
-├── sw.js                   # Service worker (offline support)
+├── sw.js                   # Service worker (offline support, network-first HTML, cache v3)
 ├── .nojekyll               # GitHub Pages: serve all files
 ├── package.json            # npm test / npm run check
 ├── LICENSE                 # MIT License
 ├── src/
-│   ├── policies.js         # 6 eviction engines (LRU, LFU, FIFO, CLOCK, ARC, S3-FIFO)
-│   ├── workloads.js        # 5 workload generators + custom trace parser
+│   ├── policies.js         # 6 eviction engines (LRU, LFU O(1), FIFO, CLOCK, ARC, S3-FIFO)
+│   ├── workloads.js        # 4 workload generators + custom trace parser
 │   ├── simulate.js         # Simulation runner, metrics, MRC computation
-│   └── app.js              # UI logic, SVG charts, export, guided demo
+│   └── app.js              # UI logic, SVG charts, export, interactive demo
 ├── scripts/
 │   ├── check.js            # Pre-submission validation script
 │   ├── qa-inject.js        # Headless Chromium browser QA script
 │   └── qa-harness.html     # Browser QA harness page
 ├── tests/
-│   ├── policies.test.js    # Policy tests + cross-policy invariants + edge-case regressions
+│   ├── policies.test.js    # Policy tests + cross-policy invariants + edge-case regressions + LFU benchmark + hand-computed ARC/S3-FIFO references
 │   ├── workloads.test.js   # PRNG, generators, custom trace parsing, registry
 │   ├── workloads-sim.test.js # Workload+simulation integration
 │   └── simulate.test.js    # Simulation engine, MRC, cost model
@@ -148,15 +152,16 @@ cachesentry-genhacks/
 
 ## Testing
 
-**207 deterministic unit tests, 100% pass rate.** Tests cover:
+**214 deterministic unit tests, 100% pass rate.** Tests cover:
 
 - **Policy correctness**: hit/miss sequences, eviction order, capacity constraints, determinism, reset behavior
-- **ARC internals**: T1/T2 promotion, B1/B2 ghost hits, adaptive `p` parameter, list size invariants
-- **S3-FIFO internals**: small/main/ghost queue behavior, graduation, ghost hit promotion, frequency capping, ghost-hit-with-free-capacity regression
+- **LFU O(1) benchmark**: n=100,000 / capacity=50,000 completes in well under 1 second (was 30.8s with the old O(capacity) scan)
+- **ARC internals**: T1/T2 promotion, B1/B2 ghost hits, adaptive `p` parameter (real-valued delta per Megiddo & Modha), list size invariants, hand-computed reference traces
+- **S3-FIFO internals**: small/main/ghost queue behavior, graduation, ghost hit promotion, frequency capping at 3, second-chance with freq>0 decrement-and-reinsert (SOSP 2023), hand-computed reference traces
 - **CLOCK edge cases**: decimal capacity flooring regression
-- **Workload generators**: determinism, length, key distribution, skew properties, phase shifts, burst patterns, Zipf alpha=0 uniform distribution regression
+- **Workload generators**: determinism, length, key distribution, skew properties, phase shifts, burst patterns, Zipf alpha=0 uniform distribution regression, scanInterval >= 200 clamp
 - **Custom trace parsing**: one-per-line, CSV, Redis-style logs, mixed formats, CRLF, empty input
-- **Simulation engine**: metric correctness, cost model math, timeline windows, MRC monotonicity, top-K heatmap
+- **Simulation engine**: metric correctness, cost model math, timeline windows, MRC monotonicity, top-K heatmap with per-key hit/miss split
 - **Integration**: scan resistance (ARC/S3-FIFO > LRU), full pipeline (generate -> simulate -> MRC)
 - **Zero external URLs**: static scan of source files
 
@@ -173,9 +178,10 @@ cachesentry-genhacks/
 - **Zero dependencies**: No frameworks, no build step, no external requests. Pure vanilla JS, HTML, CSS.
 - **Deterministic**: Same inputs always produce same outputs. Seeded PRNG for all workload generation.
 - **UMD-style modules**: Source files work in both browser (via `<script>` tags) and Node.js (via `require()`).
-- **Offline-first**: Service worker caches the app shell. Works from `file://` protocol.
+- **Offline-first**: Service worker caches the app shell with network-first strategy for HTML. Works from `file://` protocol.
 - **Accessible**: Skip link, ARIA labels, keyboard navigation (Ctrl+Enter to run), reduced-motion support.
 - **Responsive**: Mobile-first CSS with breakpoints at 768px and 480px.
+- **Honest metrics**: Latency clearly labeled as modeled (fixed cost model), not measured. Per-key hit/miss breakdown in top-K chart.
 
 ## License
 
@@ -185,4 +191,4 @@ MIT License - see LICENSE file for details.
 
 - ARC algorithm: Megiddo & Modha, "ARC: A Self-Tuning, Low Overhead Replacement Cache" (FAST 2003)
 - S3-FIFO algorithm: Yang et al., "S3-FIFO: A Simple, Efficient, and Scan-Resistant Cache Replacement Policy" (SOSP 2023)
-- CLOCK algorithm: Corbato, "A Paging Experiment with the Multics System" (1968)
+- CLOCK algorithm: Corbató, "A Paging Experiment with the Multics System" (1968)

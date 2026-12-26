@@ -1,9 +1,9 @@
 /**
- * CacheSentry — src/simulate.js
+ * CacheSentry - src/simulate.js
  * Runs workload traces against cache policies and collects observability metrics.
  * Zero DOM dependencies. Works in browser and Node.js.
  *
- * All figures are deterministic simulation outputs — NOT live telemetry.
+ * All figures are deterministic simulation outputs, NOT live telemetry.
  */
 
 (function (root, factory) {
@@ -41,8 +41,9 @@
     var latencies = [];
     var timeline = new Array(timelineWindows).fill(0).map(function () { return { hits: 0, total: 0 }; });
     var keyAccessCount = {};     // key -> access count (for heatmap)
+    var keyHits = {};            // key -> hit count
+    var keyMisses = {};          // key -> miss count
     var keyFirstSeen = {};       // key -> first access index
-    var slotOccupancy = {};      // simplified slot model for heatmap
 
     var windowSize = Math.max(1, Math.floor(n / timelineWindows));
 
@@ -61,14 +62,24 @@
       timeline[w].total++;
       if (isHit) timeline[w].hits++;
 
-      // Heatmap data
-      if (!keyAccessCount[key]) { keyAccessCount[key] = 0; keyFirstSeen[key] = i; }
+      // Per-key hit/miss tracking for topKeys
+      if (!keyAccessCount[key]) {
+        keyAccessCount[key] = 0;
+        keyHits[key] = 0;
+        keyMisses[key] = 0;
+        keyFirstSeen[key] = i;
+      }
       keyAccessCount[key]++;
+      if (isHit) keyHits[key]++;
+      else keyMisses[key]++;
     }
 
     var stats = cache.getStats();
 
-    // p95 latency (nearest-rank method on sorted latencies)
+    // Modeled latency percentiles (nearest-rank on the two-value step function).
+    // These are NOT measured tail latencies. They derive entirely from the fixed
+    // cost model (hit = 0.05ms, miss = 2.0ms), so p50/p95 can only ever be one
+    // of those two values. Mean latency is the informative metric here.
     var sorted = latencies.slice().sort(function (a, b) { return a - b; });
     var p95Idx = Math.max(0, Math.ceil(0.95 * sorted.length) - 1);
     var p95Latency = sorted.length > 0 ? sorted[p95Idx] : 0;
@@ -91,12 +102,18 @@
       };
     });
 
-    // Heatmap: top-N keys by access count, with their hit/miss breakdown
+    // Top-N keys by access count, with per-key hit/miss breakdown
     var sortedKeys = Object.keys(keyAccessCount).sort(function (a, b) {
       return keyAccessCount[b] - keyAccessCount[a];
     });
     var topKeys = sortedKeys.slice(0, 50).map(function (k) {
-      return { key: k, count: keyAccessCount[k], firstSeen: keyFirstSeen[k] };
+      return {
+        key: k,
+        count: keyAccessCount[k],
+        hits: keyHits[k],
+        misses: keyMisses[k],
+        firstSeen: keyFirstSeen[k],
+      };
     });
 
     return {
