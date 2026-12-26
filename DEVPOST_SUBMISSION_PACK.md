@@ -105,7 +105,7 @@ KEY FEATURES:
 - Hit-rate timeline charts
 - Top 20 keys hit/miss split stacked bar chart
 - Recommendation banner with real production config mapping (Redis allkeys-lru, ZFS ARC, etc.)
-- Animated LRU vs ARC scan comparison plus guided manual Next/Prev walkthrough showing LRU collapse under scan vs ARC/S3-FIFO resistance
+- Animated LRU vs ARC scan comparison (on the 10,000-request, 200-entry full-table scan, LRU gets 634 hits vs ARC 1,715 hits, saving 1,081 origin reads) plus guided manual Next/Prev walkthrough showing LRU collapse under scan vs ARC/S3-FIFO resistance
 - JSON and Markdown report export with recommendation included
 - Light/dark theme, responsive mobile layout
 - PWA with service worker (network-first HTML, cache v4) - works offline, from file:// or any HTTP subpath
