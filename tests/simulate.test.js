@@ -5,6 +5,7 @@ const assert = require('node:assert');
 const P = require('../src/policies.js');
 const W = require('../src/workloads.js');
 const S = require('../src/simulate.js');
+const App = require('../src/app.js');
 
 const SMALL_TRACE = ['a', 'b', 'a', 'c', 'a', 'b', 'd', 'a', 'e', 'a'];
 
@@ -277,6 +278,59 @@ describe('computeAllMRCs', () => {
   test('all policies present', () => {
     const all = S.computeAllMRCs(P.policyNames, SMALL_TRACE, [10]);
     assert.strictEqual(Object.keys(all).length, 6);
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Scan race model used by the landing comparison
+// ---------------------------------------------------------------------------
+
+describe('scan race model', () => {
+  test('guided scan step produces exact LRU/ARC race totals and complete frames', () => {
+    const race = App.buildScanRace(App.buildDemoSteps()[0], W, S);
+    assert.ok(race.arcHits > race.lruHits);
+    assert.strictEqual(race.lruHits, 634);
+    assert.strictEqual(race.arcHits, 1715);
+    assert.strictEqual(race.saved, 1081);
+    assert.strictEqual(race.requests, 10000);
+
+    const finalFrame = race.frames[race.frames.length - 1];
+    assert.strictEqual(finalFrame.requests, race.requests);
+    assert.strictEqual(finalFrame.lru, race.lruHits);
+    assert.strictEqual(finalFrame.arc, race.arcHits);
+    assert.strictEqual(race.frames[0].requests, 0);
+    assert.strictEqual(race.frames[0].lru, 0);
+    assert.strictEqual(race.frames[0].arc, 0);
+    for (let i = 1; i < race.frames.length; i++) {
+      assert.ok(race.frames[i].requests >= race.frames[i - 1].requests);
+      assert.ok(race.frames[i].lru >= race.frames[i - 1].lru);
+      assert.ok(race.frames[i].arc >= race.frames[i - 1].arc);
+    }
+  });
+
+  test('mutated seed and capacity match an independent simulation and change totals', () => {
+    const baseStep = App.buildDemoSteps()[0];
+    const baseRace = App.buildScanRace(baseStep, W, S);
+    const mutatedStep = JSON.parse(JSON.stringify(baseStep));
+    mutatedStep.params.seed = 43;
+    mutatedStep.capacity = 150;
+
+    const race = App.buildScanRace(mutatedStep, W, S);
+    const trace = W.workloads[mutatedStep.workload].generate(mutatedStep.params);
+    const independent = S.runAll(['LRU', 'ARC'], mutatedStep.capacity, trace, {
+      timelineWindows: Math.max(1, Math.floor(trace.length / 10)),
+    });
+    const independentLRU = independent.find((r) => r.policy === 'LRU');
+    const independentARC = independent.find((r) => r.policy === 'ARC');
+
+    assert.strictEqual(race.lruHits, independentLRU.hits);
+    assert.strictEqual(race.arcHits, independentARC.hits);
+    assert.strictEqual(race.saved, independentARC.hits - independentLRU.hits);
+    assert.notStrictEqual(race.lruHits, baseRace.lruHits);
+    assert.notStrictEqual(race.arcHits, baseRace.arcHits);
+    assert.notStrictEqual(race.saved, baseRace.saved);
+    assert.ok(race.arcHits > race.lruHits);
   });
 });
 

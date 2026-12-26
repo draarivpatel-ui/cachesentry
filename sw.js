@@ -5,7 +5,7 @@
  * immediately; static assets use cache-first for speed.
  */
 
-var CACHE_NAME = 'cachesentry-v3';
+var CACHE_NAME = 'cachesentry-v4';
 var CACHE_PREFIX = 'cachesentry-';
 var APP_SHELL = [
   './',

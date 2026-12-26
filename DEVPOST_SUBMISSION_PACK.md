@@ -18,16 +18,16 @@ All counts below were verified by running the commands in this repository.
 $ npm test
 # node --test tests/
 
-ℹ tests 217
-ℹ suites 32
-ℹ pass 217
+ℹ tests 219
+ℹ suites 33
+ℹ pass 219
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
 ```
 
-**Result: 217/217 tests pass (100%).**
+**Result: 219/219 tests pass (100%).**
 
 ### Test Breakdown by File
 
@@ -36,18 +36,18 @@ $ npm test
 | `tests/policies.test.js` | 80 | All 6 eviction policies + cross-policy invariants + scan resistance + edge-case regressions + LFU O(1) benchmark & differential tests + canonical ARC FAST 2003 differential/invariant & hand-computed reference traces |
 | `tests/workloads.test.js` | 44 | PRNG, all 4 workload generators + custom trace import, custom trace parsing, registry + Zipf alpha=0 & scanInterval >= 250 regressions |
 | `tests/workloads-sim.test.js` | 57 | Workload+simulation integration, MRC monotonicity, zero-external-URL scan |
-| `tests/simulate.test.js` | 36 | Simulation engine, cost model, timeline, MRC, top-K heatmap |
-| **Total** | **217** | |
+| `tests/simulate.test.js` | 38 | Simulation engine, cost model, timeline, MRC, top-K heatmap, scan-race model |
+| **Total** | **219** | |
 
 ### LFU Performance Benchmark
 
 ```bash
 $ node -e "... benchmark ..."
-# LFU n=100,000 capacity=50,000 (15,260 evictions): ~77-98ms (well under 1 second)
+# LFU n=100,000 capacity=50,000 (15,260 evictions): regression test requires completion in under 1 second
 # Previous O(capacity) scan implementation: 30.8s freeze
 ```
 
-**Result: O(1) bucketed LFU eliminates the 30.8s freeze. 100,000 accesses at capacity 50,000 with 15,260 evictions complete in under 100ms, with 0 hit/eviction mismatches against a reference O(n) LFU.**
+**Result: O(1) bucketed LFU eliminates the 30.8s freeze. 100,000 accesses at capacity 50,000 with 15,260 evictions complete in under 1 second, with 0 hit/eviction mismatches against a reference O(n) LFU.**
 
 ### Pre-Submission Checks
 
@@ -105,16 +105,16 @@ KEY FEATURES:
 - Hit-rate timeline charts
 - Top 20 keys hit/miss split stacked bar chart
 - Recommendation banner with real production config mapping (Redis allkeys-lru, ZFS ARC, etc.)
-- Interactive demo with manual Next/Prev step-through showing LRU collapse under scan vs ARC/S3-FIFO resistance
+- Animated LRU vs ARC scan comparison plus guided manual Next/Prev walkthrough showing LRU collapse under scan vs ARC/S3-FIFO resistance
 - JSON and Markdown report export with recommendation included
 - Light/dark theme, responsive mobile layout
-- PWA with service worker (network-first HTML, cache v3) - works offline, from file:// or any HTTP subpath
+- PWA with service worker (network-first HTML, cache v4) - works offline, from file:// or any HTTP subpath
 - Zero external dependencies, zero external requests
 - Default simulation auto-runs on page load
 
 TECHNICAL HIGHLIGHTS:
-- 217 deterministic unit tests (100% pass rate) using Node.js built-in test runner
-- O(1) bucketed LFU: 100,000 accesses at capacity 50,000 (15,260 evictions) in under 100ms (was 30.8s freeze), 0 mismatches vs reference O(n) LFU
+- 219 deterministic unit tests (100% pass rate) using Node.js built-in test runner
+- O(1) bucketed LFU: 100,000 accesses at capacity 50,000 (15,260 evictions) in under 1 second (was 30.8s freeze), 0 mismatches vs reference O(n) LFU
 - Faithful ARC implementation per Megiddo & Modha FAST 2003 (real-valued p adaptation, exact Case IV invariants |T1|+|B1| <= c and total <= 2c with 0 violations and 0 mismatches)
 - Faithful S3-FIFO implementation per SOSP 2023 (freq>0 second chance, frequency capped at 3)
 - Hand-computed reference trace tests for ARC and S3-FIFO
@@ -122,11 +122,11 @@ TECHNICAL HIGHLIGHTS:
 - UMD-style modules work in both browser and Node.js
 - Cost model: origin read = 2.0ms, cache hit = 0.05ms, 1KB/entry (clearly labeled as simulation)
 - Honest latency labeling: modeled latency from fixed cost model, not measured percentiles
-- Scan resistance proven: ARC and S3-FIFO consistently outperform LRU on full-table-scan workloads
+- Scan resistance demonstrated: ARC and S3-FIFO outperform LRU on the deterministic full-table-scan workloads covered by regression tests
 - Regression tests for S3-FIFO ghost-hit eviction, CLOCK decimal capacity, Zipf alpha=0, and scanInterval >= 250 clamp
 
 AI ASSISTANCE DISCLOSURE:
-This project was developed with AI assistance in compliance with GenHacks rules. The following AI coding tools were used: Mistral Vibe (agentic coding CLI by Mistral AI), Claude (AI assistant by Anthropic), and Gemini (AI assistant by Google). This is a solo-developer submission. An automated test suite of 217 deterministic unit tests validates correctness. 217/217 unit tests pass.
+This project was developed with AI assistance in compliance with GenHacks rules. The following AI coding tools were used: Mistral Vibe (agentic coding CLI by Mistral AI), Claude (AI assistant by Anthropic), Gemini (AI assistant by Google), and Devin (AI software engineering agent by Cognition). This is a solo-developer submission. An automated test suite of 219 deterministic unit tests validates correctness. 219/219 unit tests pass.
 
 RUN IT:
 Live demo: https://aariv.xyz/cachesentry/
@@ -134,7 +134,7 @@ Or open index.html in any modern browser - no build step, no server required.
 Or: npx serve . / python3 -m http.server / GitHub Pages (with .nojekyll)
 
 TEST IT:
-npm test       # 217 tests, 100% pass
+npm test       # 219 tests, 100% pass
 npm run check  # syntax + zero-external-URLs + .nojekyll
 ```
 
@@ -157,33 +157,33 @@ AI, Agentic Systems, Cybersecurity, and Dev Tools
 | `index.html` | Single-page app shell |
 | `styles.css` | Light/dark theme, responsive layout |
 | `manifest.webmanifest` | PWA manifest |
-| `sw.js` | Service worker for offline support (cache v3, network-first HTML, prefix-scoped deletion) |
+| `sw.js` | Service worker for offline support (cache v4, network-first HTML, prefix-scoped deletion) |
 | `.nojekyll` | GitHub Pages compatibility |
 | `package.json` | npm scripts (test, check) |
 | `LICENSE` | MIT License |
 | `src/policies.js` | 6 eviction engines (803 lines) |
 | `src/workloads.js` | 4 workload generators + trace parser (322 lines) |
 | `src/simulate.js` | Simulation runner + metrics (181 lines) |
-| `src/app.js` | UI logic + SVG charts + export + interactive demo (870 lines) |
+| `src/app.js` | UI logic + SVG charts + export + scan race + guided walkthrough (1004 lines) |
 | `scripts/check.js` | Pre-submission validation |
 | `scripts/qa-inject.js` | Headless Chromium browser QA script |
 | `scripts/qa-harness.html` | Browser QA harness page |
 | `tests/policies.test.js` | 80 policy tests (1218 lines) |
 | `tests/workloads.test.js` | 44 workload tests (362 lines) |
 | `tests/workloads-sim.test.js` | 57 integration tests (468 lines) |
-| `tests/simulate.test.js` | 36 simulation tests (324 lines) |
+| `tests/simulate.test.js` | 38 simulation tests (378 lines) |
 | `README.md` | Documentation + AI disclosure |
 | `DEVPOST_SUBMISSION_PACK.md` | This file |
 
-**Total: ~2,800 lines of application code + ~2,370 lines of tests + 217 tests.**
+**Total: ~3,450 lines of application code + ~2,430 lines of tests + 219 tests.**
 
 ---
 
 ## Demo Script (for judges)
 
 1. Open https://aariv.xyz/cachesentry/ (or `index.html` locally) in a browser
-2. Results auto-load on page open (default Zipfian simulation)
-3. Click **"Run Interactive Demo"** - 4 narrated steps with manual Next/Prev buttons:
+2. Results auto-load on page open (default Zipfian simulation), with the LRU vs ARC scan comparison playing at the top
+3. Click **"Show me"** - 4 narrated steps with manual Next/Prev buttons:
    - Step 1: Full-table scan - LRU collapses (LRU row highlighted)
    - Step 2: Same trace - S3-FIFO & ARC resist (both highlighted, MRC auto-computed with sizing recommendation)
    - Step 3: Thundering herd - real miss storm (LRU vs LFU highlighted)
@@ -205,7 +205,7 @@ AI, Agentic Systems, Cybersecurity, and Dev Tools
 git clone <repo-url>
 cd cachesentry-genhacks
 
-# Run all tests (expect 217/217 pass)
+# Run all tests (expect 219/219 pass)
 npm test
 
 # Run pre-submission checks (expect all PASS)

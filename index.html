@@ -7,7 +7,7 @@
   <meta name="color-scheme" content="dark light">
   <title>CacheSentry - Cache Eviction Observability Workbench</title>
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%236366f1'/%3E%3Cpath d='M8 12h16M8 20h16M12 8v16M20 8v16' stroke='white' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2300675e'/%3E%3Cpath d='M8 12h16M8 20h16M12 8v16M20 8v16' stroke='white' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -35,14 +35,53 @@
   <div id="status-banner" class="status-banner" role="status" aria-live="polite" hidden></div>
 
   <main id="main">
-    <!-- Interactive Demo Banner -->
-    <section id="demo-banner" class="demo-banner" aria-label="Interactive demo">
-      <div class="demo-banner-content">
-        <strong>Interactive Demo</strong>
-        <span>1-click walkthrough: watch LRU collapse under a full-table scan while ARC &amp; S3-FIFO hold the line, then see stampede impact.</span>
+    <!-- Scan comparison -->
+    <section id="demo-banner" class="scan-race" aria-labelledby="scan-race-title">
+      <div class="scan-race-heading-row">
+        <h2 id="scan-race-title">What survives a database scan?</h2>
+        <p id="scan-race-meta" class="scan-race-pill">Same 0 requests · Same 0 cache entries</p>
       </div>
-      <button id="run-demo" class="btn btn-primary">Run Interactive Demo</button>
-      <button id="dismiss-demo" class="icon-btn" aria-label="Dismiss demo banner" hidden>&times;</button>
+
+      <div class="scan-race-result">
+        <strong id="scan-race-saved">0 fewer origin reads with ARC</strong>
+        <span>On this full-table scan</span>
+      </div>
+      <p id="scan-race-live" class="sr-only" aria-live="polite"></p>
+
+      <div class="scan-race-lanes" aria-label="Cache hits during the scan">
+        <div class="scan-lane scan-lane-lru">
+          <div class="scan-lane-head">
+            <span class="scan-policy-name"><span class="scan-policy-dot" aria-hidden="true"></span>LRU</span>
+            <output aria-live="off" id="scan-race-lru-count" class="scan-hit-counter">0 hits</output>
+          </div>
+          <div class="scan-lane-track" aria-hidden="true"><div id="scan-race-lru-fill" class="scan-lane-fill"></div></div>
+        </div>
+        <div class="scan-lane scan-lane-arc">
+          <div class="scan-lane-head">
+            <span class="scan-policy-name"><span class="scan-policy-dot" aria-hidden="true"></span>ARC</span>
+            <output aria-live="off" id="scan-race-arc-count" class="scan-hit-counter">0 hits</output>
+          </div>
+          <div class="scan-lane-track" aria-hidden="true"><div id="scan-race-arc-fill" class="scan-lane-fill"></div></div>
+        </div>
+      </div>
+
+      <div class="scan-timeline">
+        <div class="scan-timeline-head">
+          <span>Shared request timeline</span>
+          <output aria-live="off" id="scan-race-request-count">0 / 0 requests</output>
+        </div>
+        <div class="scan-timeline-track" aria-hidden="true">
+          <div id="scan-race-ticks" class="scan-ticks"></div>
+          <div id="scan-race-playhead" class="scan-playhead"></div>
+        </div>
+        <div class="scan-timeline-key"><span class="scan-key-tick" aria-hidden="true"></span>Scan starts</div>
+      </div>
+
+      <div class="scan-race-actions">
+        <button id="replay-scan" class="btn btn-secondary">Replay the scan</button>
+        <button id="run-demo" class="btn btn-primary">Show me</button>
+        <button id="inspect-policies" class="btn btn-secondary">Inspect all 6 policies</button>
+      </div>
     </section>
 
     <!-- Controls -->
@@ -72,8 +111,11 @@
     </section>
 
     <!-- Demo narration (above results so judges read it first) -->
-    <section id="demo-narration" aria-live="polite" aria-label="Demo narration" hidden>
-      <h2>Interactive Demo</h2>
+    <section id="demo-narration" aria-live="polite" aria-label="Guided walkthrough" tabindex="-1" hidden>
+      <div class="demo-narration-top">
+        <h2>Guided walkthrough</h2>
+        <button id="dismiss-demo" class="icon-btn" aria-label="Dismiss guided walkthrough">&times;</button>
+      </div>
       <p id="demo-narration-text" class="demo-narration-text"></p>
       <div class="demo-nav">
         <button id="demo-prev" class="btn btn-secondary">Previous</button>
@@ -83,7 +125,7 @@
     </section>
 
     <!-- Results -->
-    <section id="results" aria-label="Simulation results" hidden>
+    <section id="results" aria-label="Simulation results" tabindex="-1" hidden>
       <h2>Policy Comparison</h2>
 
       <div id="recommendation-banner" class="recommendation-banner" role="status"></div>

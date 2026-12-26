@@ -8,12 +8,12 @@
   'use strict';
 
   var POLICY_COLORS = {
-    'LRU': '#6366f1',
-    'LFU': '#22c55e',
-    'FIFO': '#f59e0b',
-    'CLOCK': '#ef4444',
-    'ARC': '#06b6d4',
-    'S3-FIFO': '#a855f7',
+    'LRU': 'var(--policy-lru)',
+    'LFU': 'var(--policy-lfu)',
+    'FIFO': 'var(--policy-fifo)',
+    'CLOCK': 'var(--policy-clock)',
+    'ARC': 'var(--policy-arc)',
+    'S3-FIFO': 'var(--policy-s3fifo)',
   };
 
   // Real-world production cache equivalents for each policy
@@ -662,15 +662,138 @@
     setTimeout(function () { URL.revokeObjectURL(url); }, 100);
   }
 
+
   // ---------------------------------------------------------------------------
-  // Interactive Demo (manual Next/Prev, no auto-advance)
+  // Scan race: LRU vs ARC on the guided walkthrough's first scan trace
   // ---------------------------------------------------------------------------
+
+  function formatInteger(value) {
+    return Math.round(value).toLocaleString('en-US');
+  }
+
+  function prefersReducedMotion() {
+    return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+
+  var scanRacePlayback = {
+    rafId: null,
+    data: null,
+    media: null,
+  };
+
+  function cancelScanRaceFrame() {
+    if (scanRacePlayback.rafId !== null) {
+      cancelAnimationFrame(scanRacePlayback.rafId);
+      scanRacePlayback.rafId = null;
+    }
+  }
+
+  function renderScanRacePosition(race, position) {
+    var frames = race.frames;
+    var clamped = Math.max(0, Math.min(frames.length - 1, position));
+    var lowerIndex = Math.floor(clamped);
+    var upperIndex = Math.min(frames.length - 1, lowerIndex + 1);
+    var mix = clamped - lowerIndex;
+    var lower = frames[lowerIndex];
+    var upper = frames[upperIndex];
+    var requests = lower.requests + (upper.requests - lower.requests) * mix;
+    var lru = lower.lru + (upper.lru - lower.lru) * mix;
+    var arc = lower.arc + (upper.arc - lower.arc) * mix;
+    var scale = Math.max(race.lruHits, race.arcHits, 1);
+
+    $('scan-race-lru-count').textContent = formatInteger(lru) + ' hits';
+    $('scan-race-arc-count').textContent = formatInteger(arc) + ' hits';
+    $('scan-race-lru-fill').style.transform = 'scaleX(' + Math.min(1, lru / scale).toFixed(5) + ')';
+    $('scan-race-arc-fill').style.transform = 'scaleX(' + Math.min(1, arc / scale).toFixed(5) + ')';
+    $('scan-race-request-count').textContent = formatInteger(requests) + ' / ' + formatInteger(race.requests) + ' requests';
+    $('scan-race-playhead').style.left = ((requests / race.requests) * 100).toFixed(3) + '%';
+  }
+
+  function finishScanRace(race) {
+    cancelScanRaceFrame();
+    renderScanRacePosition(race, race.frames.length - 1);
+    $('scan-race-live').textContent = formatInteger(race.saved) + ' fewer origin reads with ARC on this full-table scan.';
+  }
+
+  function initRace(race) {
+    if (!race) return;
+    cancelScanRaceFrame();
+    scanRacePlayback.data = race;
+
+    $('scan-race-meta').textContent = 'Same ' + formatInteger(race.requests) + ' requests · Same ' + formatInteger(race.capacity) + ' cache entries';
+    $('scan-race-saved').textContent = formatInteger(race.saved) + ' fewer origin reads with ARC';
+    $('scan-race-live').textContent = '';
+
+    var tickLayer = $('scan-race-ticks');
+    tickLayer.innerHTML = '';
+    for (var tick = race.interval; tick < race.requests; tick += race.interval) {
+      var tickNode = el('span', { className: 'scan-tick' });
+      tickNode.style.left = ((tick / race.requests) * 100).toFixed(3) + '%';
+      tickLayer.appendChild(tickNode);
+    }
+
+    renderScanRacePosition(race, 0);
+
+    if (window.matchMedia && !scanRacePlayback.media) {
+      scanRacePlayback.media = window.matchMedia('(prefers-reduced-motion: reduce)');
+      var onMotionChange = function () {
+        if (scanRacePlayback.media.matches && scanRacePlayback.data) {
+          finishScanRace(scanRacePlayback.data);
+        }
+      };
+      if (scanRacePlayback.media.addEventListener) {
+        scanRacePlayback.media.addEventListener('change', onMotionChange);
+      } else if (scanRacePlayback.media.addListener) {
+        scanRacePlayback.media.addListener(onMotionChange);
+      }
+    }
+
+    if (prefersReducedMotion()) {
+      finishScanRace(race);
+      return;
+    }
+
+    var start = null;
+    var play = function (now) {
+      if (prefersReducedMotion()) {
+        finishScanRace(race);
+        return;
+      }
+      if (start === null) start = now;
+      var progress = Math.min(1, (now - start) / 3000);
+      renderScanRacePosition(race, progress * (race.frames.length - 1));
+      if (progress < 1) {
+        scanRacePlayback.rafId = requestAnimationFrame(play);
+      } else {
+        finishScanRace(race);
+      }
+    };
+    scanRacePlayback.rafId = requestAnimationFrame(play);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Guided walkthrough (manual Next/Prev, no auto-advance)
+  // ---------------------------------------------------------------------------
+
+
+  function buildScanRace(step, workloads, sim) {
+    var trace = workloads.workloads[step.workload].generate(step.params);
+    var results = sim.runAll(['LRU','ARC'], step.capacity, trace, {timelineWindows: Math.max(1, Math.floor(trace.length / 10))});
+    var lru = results.find(function(r){return r.policy === 'LRU';});
+    var arc = results.find(function(r){return r.policy === 'ARC';});
+    var frames = [{requests:0,lru:0,arc:0}];
+    lru.timeline.forEach(function(w,i){
+      var prev = frames[frames.length-1];
+      frames.push({requests:prev.requests+w.total,lru:prev.lru+w.hits,arc:prev.arc+arc.timeline[i].hits});
+    });
+    return {frames:frames, requests:trace.length, capacity:step.capacity, interval:Math.max(250,Math.floor(step.params.scanInterval)), lruHits:lru.hits, arcHits:arc.hits, saved:arc.hits-lru.hits};
+  }
 
   function buildDemoSteps() {
     return [
       {
         title: 'Step 1: Full-Table Scan - LRU Collapses',
-        desc: 'A database full-table scan flushes the cache with one-time sequential keys every 250 requests. LRU has no defense: each scan evicts the entire hot set, and the hit rate craters. Watch the timeline chart - LRU (indigo) drops sharply during each scan window while the hot set is evicted.',
+        desc: 'A database full-table scan flushes the cache with one-time sequential keys every 250 requests. LRU has no defense: each scan evicts the entire hot set, and the hit rate craters. Watch the timeline chart - LRU drops sharply during each scan window while the hot set is evicted.',
         workload: 'fullTableScan',
         params: { seed: 42, n: 10000, keySpace: 5000, hotSetSize: 50, scanInterval: 250 },
         capacity: 200,
@@ -678,7 +801,7 @@
       },
       {
         title: 'Step 2: Same Trace - S3-FIFO & ARC Resist',
-        desc: 'The identical scan trace, but now look at S3-FIFO (purple) and ARC (cyan) - highlighted in the table. S3-FIFO filters one-time scan keys through its small queue before they reach main. ARC uses ghost lists to detect the scan pattern. Both keep the hot set cached while LRU collapses. The hit-rate gap is dramatic.',
+        desc: 'The identical scan trace, but now look at S3-FIFO and ARC - highlighted in the table. S3-FIFO filters one-time scan keys through its small queue before they reach main. ARC uses ghost lists to detect the scan pattern. Both keep the hot set cached while LRU collapses. The hit-rate gap is dramatic.',
         workload: 'fullTableScan',
         params: { seed: 42, n: 10000, keySpace: 5000, hotSetSize: 50, scanInterval: 250 },
         capacity: 200,
@@ -767,15 +890,10 @@
     var narration = $('demo-narration');
     narration.hidden = false;
 
-    // Unhide the dismiss button now that the demo is active
-    var dismissBtn = $('dismiss-demo');
-    if (dismissBtn) dismissBtn.hidden = false;
-
-    // Update banner button text
-    var runBtn = $('run-demo');
-    if (runBtn) runBtn.textContent = 'Restart Demo';
-
     executeDemoStep(0);
+
+    narration.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    narration.focus({ preventScroll: true });
   }
 
   function demoNext() {
@@ -808,11 +926,20 @@
 
   function dismissDemo() {
     state.demoRunning = false;
-    state.demoSteps = null;
-    $('demo-banner').style.display = 'none';
     $('demo-narration').hidden = true;
-    var dismissBtn = $('dismiss-demo');
-    if (dismissBtn) dismissBtn.hidden = true;
+  }
+
+
+  function inspectScanPolicies() {
+    state.demoSteps = buildDemoSteps();
+    executeDemoStep(0);
+    $('demo-narration').hidden = true;
+    computeMRC();
+
+    var results = $('results');
+    results.classList.add('inspect-focus');
+    results.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    results.focus({ preventScroll: true });
   }
 
   // ---------------------------------------------------------------------------
@@ -839,6 +966,10 @@
     });
     $('run-mrc').addEventListener('click', computeMRC);
     $('run-demo').addEventListener('click', runInteractiveDemo);
+    $('inspect-policies').addEventListener('click', inspectScanPolicies);
+    $('replay-scan').addEventListener('click', function () {
+      initRace(buildScanRace(buildDemoSteps()[0], CacheWorkloads, CacheSim));
+    });
     $('demo-prev').addEventListener('click', demoPrev);
     $('demo-next').addEventListener('click', demoNext);
     $('export-json').addEventListener('click', exportJSON);
@@ -860,7 +991,10 @@
     // P0-1: Auto-run the default simulation on startup so results and charts
     // are immediately visible (no empty form wall).
     runSimulation();
+    initRace(buildScanRace(buildDemoSteps()[0], CacheWorkloads, CacheSim));
   }
+
+  if(typeof module==='object' && module.exports){module.exports={buildDemoSteps,buildScanRace};return;}
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);
