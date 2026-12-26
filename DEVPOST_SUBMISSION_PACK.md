@@ -127,7 +127,7 @@ TECHNICAL HIGHLIGHTS:
 - Regression tests for S3-FIFO ghost-hit eviction, CLOCK decimal capacity, Zipf alpha=0, and scanInterval >= 250 clamp
 
 AI ASSISTANCE DISCLOSURE:
-This solo project used AI coding tools from Anthropic and Google, plus Mistral Vibe, Devin and Codex, for design, implementation, testing and documentation. CacheSentry runs deterministic JavaScript simulations entirely in the browser.
+This solo project used AI coding assistants for design, implementation, testing, and documentation. CacheSentry runs deterministic JavaScript simulations entirely in the browser.
 
 RUN IT:
 Live demo: https://aariv.xyz/cachesentry/

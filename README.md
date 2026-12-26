@@ -19,7 +19,7 @@ The race uses seed 42, 10,000 requests and 200 slots per cache. **LRU records 63
 
 ## AI assistance
 
-This solo project used AI coding tools from Anthropic and Google, plus Mistral Vibe, Devin and Codex, for design, implementation, testing and documentation. CacheSentry runs deterministic JavaScript simulations entirely in the browser.
+This solo project used AI coding assistants for design, implementation, testing, and documentation. CacheSentry runs deterministic JavaScript simulations entirely in the browser.
 
 ## What It Does
 
