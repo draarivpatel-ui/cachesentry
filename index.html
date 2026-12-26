@@ -7,7 +7,7 @@
   <meta name="color-scheme" content="dark light">
   <title>CacheSentry - Cache Eviction Observability Workbench</title>
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2300675e'/%3E%3Cpath d='M8 12h16M8 20h16M12 8v16M20 8v16' stroke='white' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23c6f56a'/%3E%3Cpath d='M4 20h6V9h5v14h6V13h7' fill='none' stroke='%23141411' stroke-width='2.75'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -15,16 +15,16 @@
 
   <header class="app-header">
     <div class="header-left">
-      <svg class="logo" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
+      <svg class="logo" viewBox="0 0 32 32" width="34" height="34" aria-hidden="true">
         <rect width="32" height="32" rx="6" fill="var(--accent)"/>
-        <path d="M8 12h16M8 20h16M12 8v16M20 8v16" stroke="white" stroke-width="2" stroke-linecap="round"/>
+        <path d="M4 20h6V9h5v14h6V13h7" stroke="var(--accent-text)" fill="none" stroke-width="2.75"/>
       </svg>
       <div>
         <h1>CacheSentry</h1>
       </div>
     </div>
     <div class="header-right">
-      <span class="sim-badge" title="All data is from deterministic simulations, not live systems">SIMULATION</span>
+      <span class="sim-badge" title="All data is from deterministic simulations, not live systems">Simulation</span>
       <button id="theme-toggle" class="icon-btn" aria-label="Toggle light/dark theme" title="Toggle theme">
         <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
         <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
@@ -38,75 +38,74 @@
     <!-- Scan comparison -->
     <section id="demo-banner" class="scan-race" aria-labelledby="scan-race-title">
       <div class="scan-race-heading-row">
-        <h2 id="scan-race-title">What survives a database scan?</h2>
-        <p id="scan-race-meta" class="scan-race-pill">Same 0 requests · Same 0 cache entries</p>
+        <h2 id="scan-race-title">Scan survival race</h2>
+        <span id="scan-race-meta"></span>
       </div>
-
-      <div class="scan-race-result">
-        <strong id="scan-race-saved">0 fewer origin reads with ARC</strong>
-        <span>On this full-table scan</span>
-      </div>
-      <p id="scan-race-live" class="sr-only" aria-live="polite"></p>
-
-      <div class="scan-race-lanes" aria-label="Cache hits during the scan">
-        <div class="scan-lane scan-lane-lru">
-          <div class="scan-lane-head">
-            <span class="scan-policy-name"><span class="scan-policy-dot" aria-hidden="true"></span>LRU</span>
-            <output aria-live="off" id="scan-race-lru-count" class="scan-hit-counter">0 hits</output>
+      <div class="scan-instrument">
+        <div class="race-score">
+          <strong id="scan-race-saved"><span id="saved-number">0</span> <span>fewer origin reads with ARC</span></strong>
+          <p id="scan-race-live" class="sr-only" aria-live="polite"></p>
+          <div class="scan-race-lanes">
+            <div class="scan-lane scan-lane-lru">
+              <div class="scan-lane-head">
+                <span>LRU</span>
+                <output aria-live="off" id="scan-race-lru-count">0 hits</output>
+              </div>
+              <div class="scan-lane-track" aria-hidden="true"><div id="scan-race-lru-fill" class="scan-lane-fill"></div></div>
+            </div>
+            <div class="scan-lane scan-lane-arc">
+              <div class="scan-lane-head">
+                <span>ARC</span>
+                <output aria-live="off" id="scan-race-arc-count">0 hits</output>
+              </div>
+              <div class="scan-lane-track" aria-hidden="true"><div id="scan-race-arc-fill" class="scan-lane-fill"></div></div>
+            </div>
           </div>
-          <div class="scan-lane-track" aria-hidden="true"><div id="scan-race-lru-fill" class="scan-lane-fill"></div></div>
         </div>
-        <div class="scan-lane scan-lane-arc">
-          <div class="scan-lane-head">
-            <span class="scan-policy-name"><span class="scan-policy-dot" aria-hidden="true"></span>ARC</span>
-            <output aria-live="off" id="scan-race-arc-count" class="scan-hit-counter">0 hits</output>
+        <div class="scope">
+          <div class="slot-key">
+            <span><i class="hot-key"></i>Hot working set</span>
+            <span><i class="scan-key"></i>Scan entries</span>
+            <span><i class="row-key"></i>Other rows</span>
+            <span><i class="protected-key"></i>ARC T2 protected</span>
           </div>
-          <div class="scan-lane-track" aria-hidden="true"><div id="scan-race-arc-fill" class="scan-lane-fill"></div></div>
+          <div class="slot-bank">
+            <div class="slot-label"><strong>LRU</strong> Recency <output aria-live="off" id="lru-hot"></output></div>
+            <div id="lru-slots" class="slot-strip" role="img"></div>
+          </div>
+          <div class="slot-bank">
+            <div class="slot-label"><strong>ARC</strong> <span id="arc-split"></span> <output aria-live="off" id="arc-hot"></output><span id="t2-hot"></span></div>
+            <div id="arc-slots" class="slot-strip" role="img"></div>
+          </div>
+          <div class="scan-timeline">
+            <div class="scan-timeline-head">
+              <span>Hot keys in cache</span>
+              <output aria-live="off" id="scan-race-request-count"></output>
+            </div>
+            <div class="scan-timeline-track">
+              <div id="scan-race-ticks" aria-hidden="true"></div>
+              <svg id="hot-history" preserveAspectRatio="none" aria-hidden="true">
+                <polyline id="history-lru"></polyline>
+                <polyline id="history-arc"></polyline>
+              </svg>
+              <div id="scan-race-playhead" aria-hidden="true"></div>
+              <input type="range" id="scan-seek" min="0" value="0" aria-label="Scrub the scan by request">
+            </div>
+            <div class="scope-key">
+              <span class="history-lru">LRU</span><span class="history-arc">ARC</span>
+              <span class="tick-key">Scan starts</span>
+              <button type="button" id="first-scan">End of first scan</button>
+            </div>
+          </div>
         </div>
       </div>
-
-      <div class="scan-timeline">
-        <div class="scan-timeline-head">
-          <span>Shared request timeline</span>
-          <output aria-live="off" id="scan-race-request-count">0 / 0 requests</output>
-        </div>
-        <div class="scan-timeline-track" aria-hidden="true">
-          <div id="scan-race-ticks" class="scan-ticks"></div>
-          <div id="scan-race-playhead" class="scan-playhead"></div>
-        </div>
-        <div class="scan-timeline-key"><span class="scan-key-tick" aria-hidden="true"></span>Scan starts</div>
-      </div>
-
       <div class="scan-race-actions">
-        <button id="replay-scan" class="btn btn-secondary">Replay the scan</button>
-        <button id="run-demo" class="btn btn-primary">Show me</button>
-        <button id="inspect-policies" class="btn btn-secondary">Inspect all 6 policies</button>
-      </div>
-    </section>
-
-    <!-- Controls -->
-    <section class="controls-panel" aria-label="Simulation controls">
-      <div class="control-group">
-        <label for="workload-select">Workload</label>
-        <select id="workload-select"></select>
-        <p id="workload-desc" class="control-hint"></p>
-      </div>
-
-      <div id="workload-params" class="workload-params"></div>
-
-      <div class="control-group">
-        <label for="capacity-input">Cache Capacity (entries)</label>
-        <input type="number" id="capacity-input" value="200" min="1" max="100000" step="1">
-      </div>
-
-      <div id="custom-trace-group" class="control-group" hidden>
-        <label for="custom-trace-input">Paste trace (one key per line, CSV, or Redis-style GET logs)</label>
-        <textarea id="custom-trace-input" rows="5" placeholder="GET user:42&#10;GET product:99&#10;user:42,product:99"></textarea>
-      </div>
-
-      <div class="control-actions">
-        <button id="run-sim" class="btn btn-primary">Run Simulation</button>
-        <button id="run-mrc" class="btn btn-secondary">Compute MRC</button>
+        <button id="replay-scan" class="btn btn-secondary">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 2v6h6M3 8a7 7 0 1 1 .8 6"/></svg>Replay the scan</button>
+        <button id="run-demo" class="btn btn-primary">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true"><path d="M2 1l10 6-10 6z"/></svg>Show me</button>
+        <button id="inspect-policies" class="btn btn-secondary">Inspect all 6 policies
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 8h12M9 3l5 5-5 5"/></svg></button>
       </div>
     </section>
 
@@ -124,9 +123,35 @@
       </div>
     </section>
 
+    <!-- Controls -->
+    <section class="controls-panel" aria-label="Simulation controls">
+      <div class="control-group">
+        <label for="workload-select">Workload</label>
+        <select id="workload-select" aria-describedby="workload-desc"></select>
+      </div>
+
+      <div id="workload-params" class="workload-params"></div>
+
+      <div class="control-group">
+        <label for="capacity-input">Capacity (entries)</label>
+        <input type="number" id="capacity-input" value="200" min="1" max="100000" step="1">
+      </div>
+
+      <div id="custom-trace-group" class="control-group" hidden>
+        <label for="custom-trace-input">Paste trace (one key per line, CSV, or Redis-style GET logs)</label>
+        <textarea id="custom-trace-input" rows="5" placeholder="GET user:42&#10;GET product:99&#10;user:42,product:99"></textarea>
+      </div>
+
+      <div class="control-actions">
+        <p id="workload-desc" class="control-hint"></p>
+        <button id="run-sim" class="btn btn-primary">Run Simulation</button>
+        <button id="run-mrc" class="btn btn-secondary">Compute MRC</button>
+      </div>
+    </section>
+
     <!-- Results -->
     <section id="results" aria-label="Simulation results" tabindex="-1" hidden>
-      <h2>Policy Comparison</h2>
+      <h2>Policy comparison</h2>
 
       <div id="recommendation-banner" class="recommendation-banner" role="status"></div>
 
@@ -151,11 +176,11 @@
 
       <div class="charts-grid">
         <figure class="chart-card">
-          <figcaption>Hit Rate Timeline (over trace progression)</figcaption>
+          <figcaption>Hit rate timeline</figcaption>
           <svg id="timeline-chart" role="img" aria-label="Line chart of hit rate over time for each policy"></svg>
         </figure>
         <figure class="chart-card">
-          <figcaption>Miss Ratio Curve - Miss Ratio vs Capacity</figcaption>
+          <figcaption>Miss ratio by capacity</figcaption>
           <svg id="mrc-chart" role="img" aria-label="Line chart of miss ratio vs cache capacity for each policy"></svg>
           <p id="mrc-sizing" class="sizing-recommendation" hidden></p>
         </figure>

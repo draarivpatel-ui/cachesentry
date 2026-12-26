@@ -9,18 +9,17 @@ Built for **GenHacks 2026** (`https://genhacks-open.devpost.com/`).
 
 ---
 
-## AI-Assistance Disclosure (GenHacks Rule Compliance)
+## Scan survival race
 
-> **This project was developed with AI assistance.** In compliance with GenHacks rules, we disclose that the following AI coding tools were used to help design, implement, test, and document this project:
->
-> - **Mistral Vibe** (agentic coding CLI by Mistral AI)
-> - **Claude** (AI assistant by Anthropic)
-> - **Gemini** (AI assistant by Google)
-> - **Devin** (AI software engineering agent by Cognition)
->
-> The project is a solo-developer submission. An automated test suite of 219 deterministic unit tests validates correctness of the simulation engines, workload generators, and policy implementations. All test counts in this document were verified by running `npm test` in this repository.
+Select **End of first scan**. At request 450, LRU holds 200 scan rows and zero hot keys. ARC holds 157 scan rows in T1 and keeps 43 hot keys in T2. Drag the playhead or use the arrow keys to inspect the trace in 10-request steps. **Replay the scan** and **Show me** restart the same race. Reduced motion opens at the final frame.
 
----
+Each mark in the live cache slot strip represents one resident entry, newest first within its list. Amber marks hot keys. Blue marks rows last touched by a scan. Short gray marks distinguish other row reads, and the green bracket marks ARC's T2 list. Ghost entries take no slots. The history chart shows how many hot keys survive each of the 39 bursts.
+
+The race uses seed 42, 10,000 requests and 200 slots per cache. **LRU records 634 hits and ARC records 1,715**, saving 1,081 modeled origin reads. The separate workload controls start on a Zipfian trace. **Inspect all 6 policies** loads the race trace into those controls and computes the miss ratio curves.
+
+## AI assistance
+
+This solo project used AI coding tools from Anthropic and Google, plus Mistral Vibe, Devin and Codex, for design, implementation, testing and documentation. CacheSentry runs deterministic JavaScript simulations entirely in the browser.
 
 ## What It Does
 
@@ -32,7 +31,6 @@ CacheSentry is a single-page web application that lets you:
 4. **Compare results** - hit rate, miss rate, evictions, ghost hits, origin reads avoided, bytes saved, cost saved, modeled avg latency
 5. **Visualize** - SVG hit-rate timeline chart, miss ratio curve (MRC) with capacity ticks and sizing recommendation, and top-20 keys hit/miss stacked bar chart
 6. **Export** - JSON or Markdown report with recommendation banner and production config mapping
-7. **Compare LRU and ARC on a scan** - animated landing comparison (on the 10,000-request, 200-entry full-table scan, LRU gets 634 hits vs ARC 1,715 hits, saving 1,081 origin reads), then a manual step-through guided walkthrough showing LRU collapse under scan vs ARC/S3-FIFO resistance
 
 Everything runs **100% client-side**. No server, no external API calls, no telemetry. Works offline via service worker. Works from `file://` or any HTTP subpath. The default simulation auto-runs on page load so results are immediately visible.
 
@@ -110,7 +108,7 @@ Then open `http://localhost:8080` (or the subpath where you placed the files).
 ```bash
 npm test
 # Runs: node --test tests/
-# 219 deterministic unit tests across 4 test files
+# 224 deterministic unit tests across 4 test files
 ```
 
 ### Run Pre-Submission Checks
@@ -129,7 +127,7 @@ cachesentry-genhacks/
 ├── index.html              # Single-page app shell
 ├── styles.css              # Light/dark theme, responsive layout
 ├── manifest.webmanifest    # PWA manifest
-├── sw.js                   # Service worker (offline support, network-first HTML, cache v4)
+├── sw.js                   # Service worker (offline support, network-first HTML, cachesentry-v5)
 ├── .nojekyll               # GitHub Pages: serve all files
 ├── package.json            # npm test / npm run check
 ├── LICENSE                 # MIT License
@@ -153,7 +151,9 @@ cachesentry-genhacks/
 
 ## Testing
 
-**219 deterministic unit tests, 100% pass rate.** Tests cover:
+`npm test` passed **224/224 tests** in 33 suites across four files. `npm run check` passed **3/3 stages** with 11 syntax checks, 19 files scanned for external URLs, seven local or data URI references and `.nojekyll` present.
+
+Coverage includes
 
 - **Policy correctness**: hit/miss sequences, eviction order, capacity constraints, determinism, reset behavior
 - **LFU O(1) benchmark & differential tests**: n=100,000 / capacity=50,000 with >15,000 evictions completes in under 1 second (was 30.8s with the old O(capacity) scan); 0 hit/eviction mismatches vs reference O(n) LFU across capacities [1, 2, 3, 5, 10, 50]
@@ -163,7 +163,7 @@ cachesentry-genhacks/
 - **Workload generators**: determinism, length, key distribution, skew properties, phase shifts, burst patterns, Zipf alpha=0 uniform distribution regression, scanInterval >= 250 clamp
 - **Custom trace parsing**: one-per-line, CSV, Redis-style logs, mixed formats, CRLF, empty input
 - **Simulation engine**: metric correctness, cost model math, timeline windows, MRC monotonicity, top-K heatmap with per-key hit/miss split
-- **Integration**: scan resistance (ARC/S3-FIFO > LRU), scan-race frame totals, full pipeline (generate -> simulate -> MRC)
+- **Integration**: scan resistance (ARC/S3-FIFO > LRU), all 1,001 race frames, T1/T2 membership, capacity limits and truncated scans, full pipeline (generate -> simulate -> MRC)
 - **Zero external URLs**: static scan of source files
 
 ## Browser Support
@@ -179,9 +179,9 @@ cachesentry-genhacks/
 - **Zero dependencies**: No frameworks, no build step, no external requests. Pure vanilla JS, HTML, CSS.
 - **Deterministic**: Same inputs always produce same outputs. Seeded PRNG for all workload generation.
 - **UMD-style modules**: Source files work in both browser (via `<script>` tags) and Node.js (via `require()`).
-- **Offline-first**: Service worker caches the app shell with network-first strategy for HTML. Works from `file://` protocol.
+- **Offline-first**: On HTTPS or localhost, the service worker uses network-first HTML and reads only its own `cachesentry-v5` cache. Local `file://` use needs no service worker.
 - **Accessible**: Skip link, ARIA labels, keyboard navigation (Ctrl+Enter to run), reduced-motion support.
-- **Responsive**: Mobile-first CSS with breakpoints at 768px and 480px.
+- **Responsive**: The race, controls and charts adapt to narrow screens. The comparison table scrolls horizontally inside its frame.
 - **Honest metrics**: Latency clearly labeled as modeled (fixed cost model), not measured. Per-key hit/miss breakdown in top-K chart.
 
 ## License

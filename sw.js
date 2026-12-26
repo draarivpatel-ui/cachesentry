@@ -5,7 +5,7 @@
  * immediately; static assets use cache-first for speed.
  */
 
-var CACHE_NAME = 'cachesentry-v4';
+var CACHE_NAME = 'cachesentry-v5';
 var CACHE_PREFIX = 'cachesentry-';
 var APP_SHELL = [
   './',
@@ -59,8 +59,8 @@ self.addEventListener('fetch', function (event) {
         }
         return resp;
       }).catch(function () {
-        return caches.match(event.request).then(function (cached) {
-          return cached || caches.match('./index.html');
+        return caches.open(CACHE_NAME).then(async function (cache) {
+          return (await cache.match(event.request)) || cache.match('./index.html');
         });
       })
     );
@@ -69,15 +69,12 @@ self.addEventListener('fetch', function (event) {
 
   // Cache-first for static assets (JS, CSS, manifest)
   event.respondWith(
-    caches.match(event.request).then(function (cached) {
+    caches.open(CACHE_NAME).then(async function (cache) {
+      var cached = await cache.match(event.request);
       if (cached) return cached;
-      return fetch(event.request).then(function (resp) {
-        if (resp.ok) {
-          var clone = resp.clone();
-          caches.open(CACHE_NAME).then(function (cache) { cache.put(event.request, clone); });
-        }
-        return resp;
-      });
+      var response = await fetch(event.request);
+      if (response.ok) cache.put(event.request, response.clone());
+      return response;
     })
   );
 });

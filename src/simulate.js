@@ -149,6 +149,41 @@
     });
   }
 
+  // Sample only the demo pair. Regular simulations and MRCs never copy resident keys.
+  function scanFrames(trace, capacity, bursts) {
+    const lru = CachePolicies.create('LRU', capacity);
+    const arc = CachePolicies.create('ARC', capacity);
+    const scan = new Uint8Array(trace.length);
+    for (const { start, length } of bursts) scan.fill(1, start, start + length);
+
+    // Each resident slot represents the last access to its key. No ghost entries.
+    const kinds = new Map();
+    function slots(keys) {
+      const cells = keys.reverse().map(key => kinds.get(key)).join('');
+      return { cells, hot: cells.split('H').length - 1, scan: cells.split('S').length - 1 };
+    }
+
+    function snapshot(requests) {
+      const stats = arc.getStats();
+      const keys = arc.keys(); // T1 then T2, oldest first within each list
+      return {
+        requests, lru: lru.getStats().hits, arc: stats.hits,
+        recency: slots(lru.keys()),
+        t1: slots(keys.slice(0, stats.t1)),
+        t2: slots(keys.slice(stats.t1)),
+      };
+    }
+
+    const frames = [snapshot(0)];
+    trace.forEach((key, i) => {
+      kinds.set(key, scan[i] ? 'S' : key.startsWith('hot:') ? 'H' : 'R');
+      lru.access(key);
+      arc.access(key);
+      if ((i + 1) % 10 === 0 || i + 1 === trace.length) frames.push(snapshot(i + 1));
+    });
+    return frames;
+  }
+
   /**
    * Compute a Miss Ratio Curve (MRC): hit rate at each capacity in a list.
    * Used for the Hit-Rate-vs-Capacity chart.
@@ -172,6 +207,7 @@
   }
 
   return {
+    scanFrames: scanFrames,
     runPolicy: runPolicy,
     runAll: runAll,
     computeMRC: computeMRC,

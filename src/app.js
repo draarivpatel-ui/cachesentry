@@ -198,7 +198,8 @@
     var winningResult = results.slice().sort(function (a, b) { return b.hitRate - a.hitRate; })[0];
     renderHeatmap(winningResult);
     $('mrc-chart').innerHTML = '';
-    $('mrc-chart').appendChild(svgEl('text', { x: 20, y: 30, class: 'chart-label', textContent: 'Click "Compute MRC" to generate the miss ratio curve.' }));
+    $('mrc-chart').setAttribute('viewBox', '0 0 480 280');
+    $('mrc-chart').appendChild(svgEl('text', { x: 240, y: 140, 'text-anchor': 'middle', class: 'chart-label', textContent: 'Select Compute MRC to plot the curve.' }));
     $('mrc-sizing').hidden = true;
     $('mrc-sizing').textContent = '';
 
@@ -333,7 +334,7 @@
   function renderTimelineChart(results) {
     var svg = $('timeline-chart');
     svg.innerHTML = '';
-    var W = 480, H = 260, padL = 44, padR = 16, padT = 16, padB = 36;
+    var W = 480, H = 300, padL = 44, padR = 30, padT = 16, padB = 70;
     svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
 
     var innerW = W - padL - padR;
@@ -361,7 +362,7 @@
 
     // Lines per policy
     results.forEach(function (r) {
-      var color = POLICY_COLORS[r.policy] || '#888';
+      var color = POLICY_COLORS[r.policy] || 'var(--text)';
       var points = [];
       for (var i = 0; i < nWindows; i++) {
         var x = padL + (i / (nWindows - 1 || 1)) * innerW;
@@ -382,7 +383,7 @@
   function renderMRCChart(mrcData) {
     var svg = $('mrc-chart');
     svg.innerHTML = '';
-    var W = 480, H = 280, padL = 44, padR = 16, padT = 16, padB = 52;
+    var W = 480, H = 300, padL = 44, padR = 30, padT = 16, padB = 70;
     svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
 
     var innerW = W - padL - padR;
@@ -408,7 +409,7 @@
 
     // X axis capacity tick labels (crisp, positioned above the legend row)
     var tickCount = Math.min(capacities.length, 6);
-    var tickStep = Math.max(1, Math.floor(capacities.length / tickCount));
+    var tickStep = Math.max(1, Math.ceil(capacities.length / tickCount));
     for (var t = 0; t < capacities.length; t += tickStep) {
       var cap = capacities[t];
       var tx = padL + ((cap - minCap) / capRange) * innerW;
@@ -424,15 +425,15 @@
     }
 
     // X axis title
-    var xLabel = svgEl('text', { x: padL + innerW / 2, y: H - 6, 'text-anchor': 'middle', class: 'chart-label' });
-    xLabel.textContent = 'Cache capacity (entries), miss ratio (lower is better)';
+    var xLabel = svgEl('text', { x: padL + innerW / 2, y: H - 8, 'text-anchor': 'middle', class: 'chart-label' });
+    xLabel.textContent = 'Cache capacity (entries)';
     svg.appendChild(xLabel);
 
     // Lines per policy - plot true Miss Ratio (1 - hitRate), lower is better.
     CachePolicies.policyNames.forEach(function (name) {
       var data = mrcData.data[name];
       if (!data) return;
-      var color = POLICY_COLORS[name] || '#888';
+      var color = POLICY_COLORS[name] || 'var(--text)';
       var points = data.map(function (d) {
         var x = padL + ((d.capacity - minCap) / capRange) * innerW;
         var missRatio = 1 - d.hitRate;
@@ -501,11 +502,11 @@
   }
 
   function renderLegend(svg, names, W, H) {
-    var legendY = H - 22;
-    var startX = 60;
-    var itemWidth = (W - 120) / names.length;
+    var legendY = H - 32;
+    var startX = 22;
+    var itemWidth = (W - 44) / names.length;
     names.forEach(function (name, i) {
-      var color = POLICY_COLORS[name] || '#888';
+      var color = POLICY_COLORS[name] || 'var(--text)';
       var gx = startX + i * itemWidth;
       svg.appendChild(svgEl('line', { x1: gx, y1: legendY, x2: gx + 14, y2: legendY, stroke: color, 'stroke-width': 3, 'stroke-linecap': 'round' }));
       var t = svgEl('text', { x: gx + 18, y: legendY + 3, class: 'chart-label' });
@@ -688,25 +689,43 @@
     }
   }
 
-  function renderScanRacePosition(race, position) {
-    var frames = race.frames;
-    var clamped = Math.max(0, Math.min(frames.length - 1, position));
-    var lowerIndex = Math.floor(clamped);
-    var upperIndex = Math.min(frames.length - 1, lowerIndex + 1);
-    var mix = clamped - lowerIndex;
-    var lower = frames[lowerIndex];
-    var upper = frames[upperIndex];
-    var requests = lower.requests + (upper.requests - lower.requests) * mix;
-    var lru = lower.lru + (upper.lru - lower.lru) * mix;
-    var arc = lower.arc + (upper.arc - lower.arc) * mix;
-    var scale = Math.max(race.lruHits, race.arcHits, 1);
+  function renderStrip(strip, capacity, recent, frequent) {
+    // Anchor ARC's frequent list on the right. Unfilled slots remain empty.
+    const protectedCells = frequent ? frequent.cells : '';
+    const cells = recent.cells.padEnd(capacity - protectedCells.length, ' ') + protectedCells;
+    for (let i = 0; i < cells.length; i++) {
+      const slot = strip.children[i];
+      const kind = cells[i] === ' ' ? '' : cells[i];
+      if (slot.className !== kind) slot.className = kind;
+    }
+    strip.style.setProperty('--protected', 100 * protectedCells.length / capacity + '%');
+    function describe(list) {
+      return list.cells.length + ' occupied, ' + list.hot + ' hot, ' + list.scan + ' scan';
+    }
+    strip.setAttribute('aria-label', frequent
+      ? 'ARC T1 ' + describe(recent) + '. T2 protected ' + describe(frequent)
+      : 'LRU ' + describe(recent));
+  }
 
+  function renderScanRacePosition(race, position) {
+    const frame = race.frames[position];
+    const { requests, lru, arc, recency, t1, t2 } = frame;
+    const scale = Math.max(race.lruHits, race.arcHits, 1);
+    $('saved-number').textContent = formatInteger(arc - lru);
     $('scan-race-lru-count').textContent = formatInteger(lru) + ' hits';
     $('scan-race-arc-count').textContent = formatInteger(arc) + ' hits';
-    $('scan-race-lru-fill').style.transform = 'scaleX(' + Math.min(1, lru / scale).toFixed(5) + ')';
-    $('scan-race-arc-fill').style.transform = 'scaleX(' + Math.min(1, arc / scale).toFixed(5) + ')';
+    $('scan-race-lru-fill').style.transform = 'scaleX(' + lru / scale + ')';
+    $('scan-race-arc-fill').style.transform = 'scaleX(' + arc / scale + ')';
     $('scan-race-request-count').textContent = formatInteger(requests) + ' / ' + formatInteger(race.requests) + ' requests';
-    $('scan-race-playhead').style.left = ((requests / race.requests) * 100).toFixed(3) + '%';
+    $('scan-race-playhead').style.left = 100 * requests / race.requests + '%';
+    $('scan-seek').value = position;
+    $('scan-seek').setAttribute('aria-valuetext', requests + ' requests, LRU ' + recency.hot + ' hot, ARC ' + (t1.hot + t2.hot) + ' hot');
+    $('lru-hot').textContent = recency.hot + ' hot';
+    $('arc-hot').textContent = (t1.hot + t2.hot) + ' hot';
+    $('t2-hot').textContent = t2.hot + ' in T2';
+    $('arc-split').textContent = 'T1 ' + t1.cells.length + ' / T2 ' + t2.cells.length;
+    renderStrip($('lru-slots'), race.capacity, recency);
+    renderStrip($('arc-slots'), race.capacity, t1, t2);
   }
 
   function finishScanRace(race) {
@@ -715,23 +734,47 @@
     $('scan-race-live').textContent = formatInteger(race.saved) + ' fewer origin reads with ARC on this full-table scan.';
   }
 
-  function initRace(race) {
-    if (!race) return;
-    cancelScanRaceFrame();
+  function prepareScanRace(race) {
     scanRacePlayback.data = race;
-
-    $('scan-race-meta').textContent = 'Same ' + formatInteger(race.requests) + ' requests · Same ' + formatInteger(race.capacity) + ' cache entries';
-    $('scan-race-saved').textContent = formatInteger(race.saved) + ' fewer origin reads with ARC';
-    $('scan-race-live').textContent = '';
-
-    var tickLayer = $('scan-race-ticks');
-    tickLayer.innerHTML = '';
-    for (var tick = race.interval; tick < race.requests; tick += race.interval) {
-      var tickNode = el('span', { className: 'scan-tick' });
-      tickNode.style.left = ((tick / race.requests) * 100).toFixed(3) + '%';
-      tickLayer.appendChild(tickNode);
+    $('scan-race-meta').append(
+      el('span', { textContent: formatInteger(race.requests) + ' requests' }),
+      el('span', { textContent: race.capacity + ' slots each' })
+    );
+    for (const strip of [$('lru-slots'), $('arc-slots')]) {
+      strip.style.gridTemplateColumns = 'repeat(' + race.capacity + ', 1fr)';
+      for (let i = 0; i < race.capacity; i++) strip.appendChild(el('i'));
     }
 
+    // The full history stays visible as a seekable overview, including with reduced motion.
+    const peak = Math.max(...race.frames.map(f => Math.max(f.recency.hot, f.t1.hot + f.t2.hot)));
+    $('hot-history').setAttribute('viewBox', '0 -3 ' + race.requests + ' ' + (peak + 6));
+    $('history-lru').setAttribute('points', race.frames.map(f => f.requests + ',' + (peak - f.recency.hot)).join(' '));
+    $('history-arc').setAttribute('points', race.frames.map(f => f.requests + ',' + (peak - f.t1.hot - f.t2.hot)).join(' '));
+    race.bursts.forEach(burst => {
+      const tick = el('span', { className: 'scan-tick' });
+      tick.style.left = 100 * burst.start / race.requests + '%';
+      $('scan-race-ticks').appendChild(tick);
+    });
+    const first = race.bursts[0];
+    race.firstEnd = race.frames.findIndex(f => f.requests >= first.start + first.length);
+    const seek = position => {
+      cancelScanRaceFrame();
+      $('scan-race-live').textContent = '';
+      renderScanRacePosition(race, position);
+    };
+    $('scan-seek').max = race.frames.length - 1;
+    $('scan-seek').addEventListener('pointerdown', cancelScanRaceFrame);
+    $('scan-seek').addEventListener('input', event => seek(Number(event.target.value)));
+    $('first-scan').addEventListener('click', () => {
+      seek(race.firstEnd);
+      $('scan-race-live').textContent = $('scan-seek').getAttribute('aria-valuetext');
+    });
+    initRace(race);
+  }
+
+  function initRace(race) {
+    cancelScanRaceFrame();
+    $('scan-race-live').textContent = '';
     renderScanRacePosition(race, 0);
 
     if (window.matchMedia && !scanRacePlayback.media) {
@@ -760,9 +803,16 @@
         return;
       }
       if (start === null) start = now;
-      var progress = Math.min(1, (now - start) / 3000);
-      renderScanRacePosition(race, progress * (race.frames.length - 1));
-      if (progress < 1) {
+      // Slow down the first burst, then compress the remaining repeated scans.
+      const elapsed = now - start;
+      const last = race.frames.length - 1;
+      const position = elapsed < 2000
+        ? race.firstEnd * Math.min(1, elapsed / 1600)
+        : race.firstEnd + (last - race.firstEnd) * Math.min(1, (elapsed - 2000) / 2600);
+      if (Number($('scan-seek').value) !== Math.floor(position)) {
+        renderScanRacePosition(race, Math.floor(position));
+      }
+      if (position < last) {
         scanRacePlayback.rafId = requestAnimationFrame(play);
       } else {
         finishScanRace(race);
@@ -777,23 +827,24 @@
 
 
   function buildScanRace(step, workloads, sim) {
-    var trace = workloads.workloads[step.workload].generate(step.params);
-    var results = sim.runAll(['LRU','ARC'], step.capacity, trace, {timelineWindows: Math.max(1, Math.floor(trace.length / 10))});
-    var lru = results.find(function(r){return r.policy === 'LRU';});
-    var arc = results.find(function(r){return r.policy === 'ARC';});
-    var frames = [{requests:0,lru:0,arc:0}];
-    lru.timeline.forEach(function(w,i){
-      var prev = frames[frames.length-1];
-      frames.push({requests:prev.requests+w.total,lru:prev.lru+w.hits,arc:prev.arc+arc.timeline[i].hits});
+    const bursts = [];
+    const trace = workloads.workloads[step.workload].generate(step.params, (start, length) => {
+      bursts.push({ start, length });
     });
-    return {frames:frames, requests:trace.length, capacity:step.capacity, interval:Math.max(250,Math.floor(step.params.scanInterval)), lruHits:lru.hits, arcHits:arc.hits, saved:arc.hits-lru.hits};
+    const frames = sim.scanFrames(trace, step.capacity, bursts);
+    const last = frames[frames.length - 1];
+    return {
+      frames, bursts, requests: trace.length, capacity: step.capacity,
+      interval: Math.max(250, Math.floor(step.params.scanInterval)),
+      lruHits: last.lru, arcHits: last.arc, saved: last.arc - last.lru,
+    };
   }
 
   function buildDemoSteps() {
     return [
       {
         title: 'Step 1: Full-Table Scan - LRU Collapses',
-        desc: 'A database full-table scan flushes the cache with one-time sequential keys every 250 requests. LRU has no defense: each scan evicts the entire hot set, and the hit rate craters. Watch the timeline chart - LRU drops sharply during each scan window while the hot set is evicted.',
+        desc: 'Every 250 requests, the database reads 200 rows in sequence. Select “End of first scan” to see those rows fill every LRU slot. The next hot key needs an origin read.',
         workload: 'fullTableScan',
         params: { seed: 42, n: 10000, keySpace: 5000, hotSetSize: 50, scanInterval: 250 },
         capacity: 200,
@@ -801,7 +852,7 @@
       },
       {
         title: 'Step 2: Same Trace - S3-FIFO & ARC Resist',
-        desc: 'The identical scan trace, but now look at S3-FIFO and ARC - highlighted in the table. S3-FIFO filters one-time scan keys through its small queue before they reach main. ARC uses ghost lists to detect the scan pattern. Both keep the hot set cached while LRU collapses. The hit-rate gap is dramatic.',
+        desc: 'ARC admits new rows into T1. Repeated accesses move keys to T2, which retains 43 hot keys through the first scan. S3-FIFO filters one-time reads through a small queue. Compare their hit rates below.',
         workload: 'fullTableScan',
         params: { seed: 42, n: 10000, keySpace: 5000, hotSetSize: 50, scanInterval: 250 },
         capacity: 200,
@@ -892,7 +943,8 @@
 
     executeDemoStep(0);
 
-    narration.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    initRace(scanRacePlayback.data);
+    $('demo-banner').scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
     narration.focus({ preventScroll: true });
   }
 
@@ -968,7 +1020,7 @@
     $('run-demo').addEventListener('click', runInteractiveDemo);
     $('inspect-policies').addEventListener('click', inspectScanPolicies);
     $('replay-scan').addEventListener('click', function () {
-      initRace(buildScanRace(buildDemoSteps()[0], CacheWorkloads, CacheSim));
+      initRace(scanRacePlayback.data);
     });
     $('demo-prev').addEventListener('click', demoPrev);
     $('demo-next').addEventListener('click', demoNext);
@@ -991,7 +1043,7 @@
     // P0-1: Auto-run the default simulation on startup so results and charts
     // are immediately visible (no empty form wall).
     runSimulation();
-    initRace(buildScanRace(buildDemoSteps()[0], CacheWorkloads, CacheSim));
+    prepareScanRace(buildScanRace(buildDemoSteps()[0], CacheWorkloads, CacheSim));
   }
 
   if(typeof module==='object' && module.exports){module.exports={buildDemoSteps,buildScanRace};return;}

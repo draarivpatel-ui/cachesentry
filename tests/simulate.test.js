@@ -309,6 +309,85 @@ describe('scan race model', () => {
     }
   });
 
+  test('first 200-row burst replaces the LRU hot set while ARC protects repeated keys', () => {
+    const race = App.buildScanRace(App.buildDemoSteps()[0], W, S);
+    const at = n => race.frames.find(frame => frame.requests === n);
+    assert.deepStrictEqual(race.bursts[0], { start: 250, length: 200 });
+    assert.deepStrictEqual([250, 400, 420, 440, 450].map(n => at(n).recency.hot), [50, 36, 23, 8, 0]);
+    assert.strictEqual(at(250).recency.scan, 0); // random row: reads are not scans
+    assert.strictEqual(at(450).recency.cells, 'S'.repeat(200));
+    assert.strictEqual(at(450).t1.cells, 'S'.repeat(157));
+    assert.strictEqual(at(250).t2.cells, 'H'.repeat(43));
+    assert.deepStrictEqual(at(450).t2, at(250).t2);
+  });
+
+  test('every scan completely flushes LRU and leaves hot keys in ARC T2', () => {
+    const race = App.buildScanRace(App.buildDemoSteps()[0], W, S);
+    assert.strictEqual(race.bursts.length, 39);
+    for (const burst of race.bursts) {
+      const start = race.frames.find(f => f.requests === burst.start);
+      const end = race.frames.find(f => f.requests === burst.start + burst.length);
+      assert.ok(start.recency.hot > 0);
+      assert.strictEqual(end.recency.hot, 0);
+      assert.strictEqual(end.recency.scan, race.capacity);
+      assert.ok(end.t2.hot >= 43);
+      assert.strictEqual(end.t2.hot, start.t2.hot);
+    }
+  });
+
+  test('all snapshots respect capacity and separate hot, scan and random rows', () => {
+    for (const capacity of [1, 37, 150, 200]) {
+      const race = App.buildScanRace({ ...App.buildDemoSteps()[0], capacity }, W, S);
+      assert.strictEqual(race.frames.length, 1001);
+      for (const { recency, t1, t2 } of race.frames) {
+        assert.ok(recency.cells.length <= capacity);
+        assert.ok(t1.cells.length + t2.cells.length <= capacity);
+        for (const list of [recency, t1, t2]) {
+          assert.match(list.cells, /^[HSR]*$/);
+          assert.strictEqual(list.hot, (list.cells.match(/H/g) || []).length);
+          assert.strictEqual(list.scan, (list.cells.match(/S/g) || []).length);
+        }
+      }
+    }
+  });
+
+  test('slot order, ARC split and hit counters match direct replay at every sample', () => {
+    const step = App.buildDemoSteps()[0];
+    const trace = W.workloads[step.workload].generate(step.params);
+    const race = App.buildScanRace(step, W, S);
+    const lru = P.createLRU(step.capacity);
+    const arc = P.createARC(step.capacity);
+    const kinds = new Map();
+    const encode = keys => keys.map(key => kinds.get(key)).reverse().join('');
+    let i = 0;
+    for (const frame of race.frames) {
+      while (i < frame.requests) {
+        const key = trace[i];
+        kinds.set(key, key.startsWith('hot:') ? 'H' : i >= 250 && i % 250 < 200 ? 'S' : 'R');
+        lru.access(key);
+        arc.access(key);
+        i++;
+      }
+      const split = arc.getStats().t1;
+      assert.strictEqual(frame.recency.cells, encode(lru.keys()));
+      assert.strictEqual(frame.t1.cells, encode(arc.keys().slice(0, split)));
+      assert.strictEqual(frame.t2.cells, encode(arc.keys().slice(split)));
+      assert.strictEqual(frame.lru, lru.getStats().hits);
+      assert.strictEqual(frame.arc, arc.getStats().hits);
+    }
+  });
+
+  test('a truncated final scan includes the exact last request and repeats deterministically', () => {
+    const step = App.buildDemoSteps()[0];
+    Object.assign(step.params, { n: 379, scanInterval: 301, seed: 77 });
+    const race = App.buildScanRace(step, W, S);
+    assert.deepStrictEqual(race.frames, App.buildScanRace(step, W, S).frames);
+    const last = race.frames.at(-1);
+    assert.strictEqual(last.requests, 379);
+    assert.strictEqual(last.recency.scan, 78);
+    assert.strictEqual(last.t1.scan + last.t2.scan, 78);
+  });
+
   test('mutated seed and capacity match an independent simulation and change totals', () => {
     const baseStep = App.buildDemoSteps()[0];
     const baseRace = App.buildScanRace(baseStep, W, S);

@@ -5,11 +5,11 @@
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#0f172a",
-  "theme_color": "#00675e",
+  "background_color": "#141411",
+  "theme_color": "#201f1b",
   "icons": [
     {
-      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2300675e'/%3E%3Cpath d='M8 12h16M8 20h16M12 8v16M20 8v16' stroke='white' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E",
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23c6f56a'/%3E%3Cpath d='M4 20h6V9h5v14h6V13h7' fill='none' stroke='%23141411' stroke-width='2.75'/%3E%3C/svg%3E",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"

@@ -82,7 +82,7 @@
    * scanInterval is clamped to >= 250 to prevent degenerate trace shapes
    * where 200-op scan bursts dominate the entire trace.
    */
-  function fullTableScan(seed, n, keySpace, hotSetSize, scanInterval) {
+  function fullTableScan(seed, n, keySpace, hotSetSize, scanInterval, onBurst) {
     if (n === undefined) n = 10000;
     if (keySpace === undefined) keySpace = 5000;
     if (hotSetSize === undefined) hotSetSize = 50;
@@ -95,6 +95,8 @@
       if (i % scanInterval === 0 && i > 0) {
         // Begin a full-table scan burst: read 200 sequential keys
         const burstLen = Math.min(200, n - i);
+        // Random reads also use row: keys. Record actual scan boundaries for playback.
+        if (onBurst) onBurst(i, burstLen);
         for (let j = 0; j < burstLen && i < n; j++, i++) {
           keys.push('row:' + (scanPos % keySpace));
           scanPos++;
@@ -249,13 +251,14 @@
         { name: 'hotSetSize', label: 'Hot Set Size', type: 'number', default: 50, min: 5, max: 5000 },
         { name: 'scanInterval', label: 'Scan Every', type: 'number', default: 500, min: 250, max: 5000 },
       ],
-      generate: function (params) {
+      generate: function (params, onBurst) {
         return fullTableScan(
           params.seed === undefined ? 42 : params.seed,
           params.n === undefined ? 10000 : params.n,
           params.keySpace === undefined ? 5000 : params.keySpace,
           params.hotSetSize === undefined ? 50 : params.hotSetSize,
-          params.scanInterval === undefined ? 500 : params.scanInterval
+          params.scanInterval === undefined ? 500 : params.scanInterval,
+          onBurst
         );
       },
     },

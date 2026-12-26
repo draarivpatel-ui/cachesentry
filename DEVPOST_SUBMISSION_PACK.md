@@ -18,16 +18,16 @@ All counts below were verified by running the commands in this repository.
 $ npm test
 # node --test tests/
 
-ℹ tests 219
+ℹ tests 224
 ℹ suites 33
-ℹ pass 219
+ℹ pass 224
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
 ```
 
-**Result: 219/219 tests pass (100%).**
+**Result: 224/224 tests pass (100%).**
 
 ### Test Breakdown by File
 
@@ -36,8 +36,8 @@ $ npm test
 | `tests/policies.test.js` | 80 | All 6 eviction policies + cross-policy invariants + scan resistance + edge-case regressions + LFU O(1) benchmark & differential tests + canonical ARC FAST 2003 differential/invariant & hand-computed reference traces |
 | `tests/workloads.test.js` | 44 | PRNG, all 4 workload generators + custom trace import, custom trace parsing, registry + Zipf alpha=0 & scanInterval >= 250 regressions |
 | `tests/workloads-sim.test.js` | 57 | Workload+simulation integration, MRC monotonicity, zero-external-URL scan |
-| `tests/simulate.test.js` | 38 | Simulation engine, cost model, timeline, MRC, top-K heatmap, scan-race model |
-| **Total** | **219** | |
+| `tests/simulate.test.js` | 43 | Simulation engine, cost model, timeline, MRC, top-K heatmap, scan-race totals, occupancy snapshots, ARC T1/T2 split and trace boundaries |
+| **Total** | **224** | |
 
 ### LFU Performance Benchmark
 
@@ -78,7 +78,7 @@ $ npm run check
 CHECK PASSED: syntax OK, zero external URLs, .nojekyll present.
 ```
 
-**Result: All checks pass.**
+**3/3 stages passed** with 11 syntax checks, 19 files scanned, seven local or data URI references and `.nojekyll` present.
 
 ---
 
@@ -105,15 +105,16 @@ KEY FEATURES:
 - Hit-rate timeline charts
 - Top 20 keys hit/miss split stacked bar chart
 - Recommendation banner with real production config mapping (Redis allkeys-lru, ZFS ARC, etc.)
-- Animated LRU vs ARC scan comparison (on the 10,000-request, 200-entry full-table scan, LRU gets 634 hits vs ARC 1,715 hits, saving 1,081 origin reads) plus guided manual Next/Prev walkthrough showing LRU collapse under scan vs ARC/S3-FIFO resistance
+- Live cache slot strips show LRU losing every hot key during the first scan while ARC keeps 43 hot keys in T2. Scrub the history of 39 bursts, replay the trace or start a four-step walkthrough.
+- Over the same 10,000 requests with 200 slots per cache, LRU records 634 hits and ARC records 1,715. The difference saves 1,081 modeled origin reads.
 - JSON and Markdown report export with recommendation included
 - Light/dark theme, responsive mobile layout
-- PWA with service worker (network-first HTML, cache v4) - works offline, from file:// or any HTTP subpath
+- Offline app shell on HTTPS or localhost, with network-first HTML and cache lookups scoped to cachesentry-v5. Local file:// use needs no service worker.
 - Zero external dependencies, zero external requests
 - Default simulation auto-runs on page load
 
 TECHNICAL HIGHLIGHTS:
-- 219 deterministic unit tests (100% pass rate) using Node.js built-in test runner
+- 224 deterministic unit tests (100% pass rate) using Node.js built-in test runner
 - O(1) bucketed LFU: 100,000 accesses at capacity 50,000 (15,260 evictions) in under 1 second (was 30.8s freeze), 0 mismatches vs reference O(n) LFU
 - Faithful ARC implementation per Megiddo & Modha FAST 2003 (real-valued p adaptation, exact Case IV invariants |T1|+|B1| <= c and total <= 2c with 0 violations and 0 mismatches)
 - Faithful S3-FIFO implementation per SOSP 2023 (freq>0 second chance, frequency capped at 3)
@@ -126,7 +127,7 @@ TECHNICAL HIGHLIGHTS:
 - Regression tests for S3-FIFO ghost-hit eviction, CLOCK decimal capacity, Zipf alpha=0, and scanInterval >= 250 clamp
 
 AI ASSISTANCE DISCLOSURE:
-This project was developed with AI assistance in compliance with GenHacks rules. The following AI coding tools were used: Mistral Vibe (agentic coding CLI by Mistral AI), Claude (AI assistant by Anthropic), Gemini (AI assistant by Google), and Devin (AI software engineering agent by Cognition). This is a solo-developer submission. An automated test suite of 219 deterministic unit tests validates correctness. 219/219 unit tests pass.
+This solo project used AI coding tools from Anthropic and Google, plus Mistral Vibe, Devin and Codex, for design, implementation, testing and documentation. CacheSentry runs deterministic JavaScript simulations entirely in the browser.
 
 RUN IT:
 Live demo: https://aariv.xyz/cachesentry/
@@ -134,7 +135,7 @@ Or open index.html in any modern browser - no build step, no server required.
 Or: npx serve . / python3 -m http.server / GitHub Pages (with .nojekyll)
 
 TEST IT:
-npm test       # 219 tests, 100% pass
+npm test       # 224 tests, 100% pass
 npm run check  # syntax + zero-external-URLs + .nojekyll
 ```
 
@@ -157,40 +158,38 @@ AI, Agentic Systems, Cybersecurity, and Dev Tools
 | `index.html` | Single-page app shell |
 | `styles.css` | Light/dark theme, responsive layout |
 | `manifest.webmanifest` | PWA manifest |
-| `sw.js` | Service worker for offline support (cache v4, network-first HTML, prefix-scoped deletion) |
+| `sw.js` | Service worker for offline support (cachesentry-v5, network-first HTML, prefix-scoped deletion) |
 | `.nojekyll` | GitHub Pages compatibility |
 | `package.json` | npm scripts (test, check) |
 | `LICENSE` | MIT License |
-| `src/policies.js` | 6 eviction engines (803 lines) |
-| `src/workloads.js` | 4 workload generators + trace parser (322 lines) |
-| `src/simulate.js` | Simulation runner + metrics (181 lines) |
-| `src/app.js` | UI logic + SVG charts + export + scan race + guided walkthrough (1004 lines) |
+| `src/policies.js` | 6 eviction engines |
+| `src/workloads.js` | 4 workload generators + trace parser |
+| `src/simulate.js` | Simulation runner, metrics and resident slot snapshots |
+| `src/app.js` | UI logic + SVG charts + export + scan race + guided walkthrough |
 | `scripts/check.js` | Pre-submission validation |
 | `scripts/qa-inject.js` | Headless Chromium browser QA script |
 | `scripts/qa-harness.html` | Browser QA harness page |
-| `tests/policies.test.js` | 80 policy tests (1218 lines) |
-| `tests/workloads.test.js` | 44 workload tests (362 lines) |
-| `tests/workloads-sim.test.js` | 57 integration tests (468 lines) |
-| `tests/simulate.test.js` | 38 simulation tests (378 lines) |
+| `tests/policies.test.js` | 80 policy tests |
+| `tests/workloads.test.js` | 44 workload tests |
+| `tests/workloads-sim.test.js` | 57 integration tests |
+| `tests/simulate.test.js` | 43 simulation tests |
 | `README.md` | Documentation + AI disclosure |
 | `DEVPOST_SUBMISSION_PACK.md` | This file |
-
-**Total: ~3,450 lines of application code + ~2,430 lines of tests + 219 tests.**
 
 ---
 
 ## Demo Script (for judges)
 
 1. Open https://aariv.xyz/cachesentry/ (or `index.html` locally) in a browser
-2. Results auto-load on page open (default Zipfian simulation), with the LRU vs ARC scan comparison playing at the top
-3. Click **"Show me"** - 4 narrated steps with manual Next/Prev buttons:
+2. Watch the race, then select **End of first scan**. At request 450, all 200 LRU slots hold scan rows. ARC has 157 rows in T1 and 43 hot keys in T2. Drag the playhead to explore the 1,001 snapshots or select **Replay the scan**.
+3. Select **Show me** to replay the scan and open the guided walkthrough. Use Next and Previous to move between four steps.
    - Step 1: Full-table scan - LRU collapses (LRU row highlighted)
    - Step 2: Same trace - S3-FIFO & ARC resist (both highlighted, MRC auto-computed with sizing recommendation)
    - Step 3: Thundering herd - real miss storm (LRU vs LFU highlighted)
    - Step 4: Zipfian baseline - all policies shine (control)
 4. Read the **recommendation banner** at the top of results (includes production config mapping)
 5. Try switching workloads manually using the dropdown
-6. Click **"Compute MRC"** to see the miss ratio curve with capacity ticks and sizing recommendation
+6. Select **Run Simulation**, then **Compute MRC** for a sizing recommendation
 7. View the **Top 20 Keys (Hits vs Misses)** stacked bar chart
 8. Click **"Export JSON Report"** or **"Export Markdown Report"**
 9. Toggle light/dark theme using the button in the header
@@ -205,7 +204,7 @@ AI, Agentic Systems, Cybersecurity, and Dev Tools
 git clone <repo-url>
 cd cachesentry-genhacks
 
-# Run all tests (expect 219/219 pass)
+# Run all tests (expect 224/224 pass)
 npm test
 
 # Run pre-submission checks (expect all PASS)
