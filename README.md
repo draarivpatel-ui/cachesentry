@@ -5,6 +5,7 @@
 Built for **GenHacks 2026** (`https://genhacks-open.devpost.com/`).
 
 **Live demo:** https://aariv.xyz/cachesentry/
+**Repository:** https://github.com/draarivpatel-ui/cachesentry
 **Video walkthrough:** https://youtu.be/LvZOoqyH4HQ
 
 ---

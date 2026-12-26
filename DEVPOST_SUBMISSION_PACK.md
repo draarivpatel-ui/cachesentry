@@ -4,6 +4,7 @@
 **Deadline:** December 26, 4:00 PM CST
 **Project:** CacheSentry - Offline-first cache eviction policy observability workbench
 **Live demo:** https://aariv.xyz/cachesentry/
+**Repository:** https://github.com/draarivpatel-ui/cachesentry
 **Video:** https://youtu.be/LvZOoqyH4HQ
 
 ---
