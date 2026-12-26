@@ -5,7 +5,7 @@
 **Project:** CacheSentry - Offline-first cache eviction policy observability workbench
 **Live demo:** https://aariv.xyz/cachesentry/
 **Repository:** https://github.com/draarivpatel-ui/cachesentry
-**Video:** https://youtu.be/LvZOoqyH4HQ
+**Video:** https://youtu.be/ob-T5BKEf7A
 
 ---
 
