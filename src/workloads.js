@@ -141,17 +141,20 @@
   }
 
   /**
-   * Thundering Herd / Cache Stampede - TTL expiry burst simulation.
-   * Models a scenario where many keys expire simultaneously and all get
-   * re-requested at once, causing a miss storm.
+   * Thundering Herd / Cache Stampede - eviction-based expiry approximation.
+   *
+   * This generator approximates a TTL expiry stampede using cache evictions
+   * rather than real time-based invalidation. It does NOT invalidate entries
+   * directly and does NOT simulate concurrent workers.
    *
    * Each cycle has two phases:
-   *   1. Stampede burst (hotSize requests): all hot keys requested in
-   *      rapid succession, simulating simultaneous TTL expiry.
-   *   2. Cooldown (expiryInterval - hotSize requests): enough distinct
-   *      cold keys are streamed to flush the hot set from the cache,
-   *      simulating TTL expiry. The next burst then hits a cold cache
-   *      and produces a real miss storm for recency-based policies.
+   *   1. Burst (hotSize requests): all hot keys requested in rapid succession.
+   *   2. Cooldown (expiryInterval - hotSize requests): enough distinct cold
+   *      keys are streamed to evict the hot set from a capacity-limited cache.
+   *      The next burst then hits a cache where the hot keys have been evicted.
+   *
+   * Whether the next burst actually misses depends on the eviction policy and
+   * the cache capacity relative to the hot set and cold stream volume.
    */
   function stampede(seed, n, keySpace, hotSize, expiryInterval) {
     if (n === undefined) n = 10000;
@@ -190,28 +193,44 @@
    * Parse a custom trace from pasted text. Supports:
    *   - One key per line:        "user:42"
    *   - CSV:                     "user:42,product:99,user:42"
-   *   - Redis-style logs:        "GET user:42" / "GET user:42\nSET product:1"
-   *   - Mixed whitespace/comma separated
-   * Returns an array of key strings.
+   *   - Redis-style command lines: "GET user:42" / "SET product:1 value"
+   *   - Mixed whitespace/comma separated tokens
+   *
+   * Commands (GET, SET, DEL, INCR, DECR, HGET, HSET) are recognized ONLY when
+   * they appear at the start of a line followed by whitespace. On all other
+   * lines every token is preserved verbatim, including tokens like WARN, INFO,
+   * GET, or SET that appear as data.
+   *
+   * Quoted CSV fields (tokens containing double-quote characters) are rejected
+   * with a descriptive Error. Use simple delimited keys without quotes.
+   *
+   * @param {string} text - pasted trace text
+   * @returns {string[]} array of key strings
+   * @throws {Error} if a non-command line contains double-quote characters
    */
   function parseCustomTrace(text) {
     if (!text || typeof text !== 'string') return [];
     const keys = [];
     const lines = text.split(/\r?\n/);
-    for (const line of lines) {
-      const trimmed = line.trim();
+    for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+      const trimmed = lines[lineIdx].trim();
       if (!trimmed) continue;
-      // Redis-style: "GET key" or "SET key value" - extract the key (2nd token)
-      const redisMatch = trimmed.match(/^(GET|SET|DEL|INCR|DECR|HGET|HSET)\s+(\S+)/i);
-      if (redisMatch) {
-        keys.push(redisMatch[2]);
+      // Explicit command line: starts with a known command + whitespace.
+      // Extract the key (2nd token). Values may contain quotes.
+      const cmdMatch = trimmed.match(/^(GET|SET|DEL|INCR|DECR|HGET|HSET)\s+(\S+)/i);
+      if (cmdMatch) {
+        keys.push(cmdMatch[2]);
         continue;
       }
-      // CSV or whitespace-separated tokens on one line
+      // Plain delimited input: reject quoted fields, preserve all raw tokens.
+      if (trimmed.includes('"')) {
+        throw new Error(
+          'Quoted CSV fields are not supported (line ' + (lineIdx + 1) + '). ' +
+          'Use simple delimited keys without double quotes, e.g. user:42,product:99'
+        );
+      }
       const tokens = trimmed.split(/[,\s]+/).filter((t) => t.length > 0);
       for (const token of tokens) {
-        // Skip common log-level tokens
-        if (/^(GET|SET|DEL|INFO|WARN|ERROR|DEBUG)$/i.test(token)) continue;
         keys.push(token);
       }
     }
@@ -282,7 +301,7 @@
     },
     stampede: {
       label: 'Thundering Herd / Stampede',
-      description: 'TTL expiry burst simulation. All hot keys expire simultaneously and are re-requested in a burst - a cache stampede pattern.',
+      description: 'Eviction-based expiry approximation. Cold keys flush the hot set between bursts; the next burst re-requests all hot keys. No real invalidation or concurrent workers are simulated.',
       params: [
         { name: 'seed', label: 'Seed', type: 'number', default: 42, min: 1, max: 999999 },
         { name: 'n', label: 'Requests', type: 'number', default: 10000, min: 100, max: 100000 },
@@ -302,7 +321,7 @@
     },
     custom: {
       label: 'Custom Trace (Paste/CSV)',
-      description: 'Paste your own key sequence, CSV, or Redis-style "GET key" logs. Each line or comma-separated token is one cache access.',
+      description: 'Paste simple delimited keys (one per line, comma-separated, or whitespace-separated) or Redis-style "GET key" command lines. Quoted CSV fields are not supported.',
       params: [],
       generate: function (params) {
         return parseCustomTrace(params.text || '');

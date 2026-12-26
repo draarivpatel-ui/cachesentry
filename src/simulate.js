@@ -40,10 +40,12 @@
     var totalLatency = 0;
     var latencies = [];
     var timeline = new Array(timelineWindows).fill(0).map(function () { return { hits: 0, total: 0 }; });
-    var keyAccessCount = {};     // key -> access count (for heatmap)
-    var keyHits = {};            // key -> hit count
-    var keyMisses = {};          // key -> miss count
-    var keyFirstSeen = {};       // key -> first access index
+    // Null-prototype dictionaries so keys like __proto__, constructor, and
+    // toString are counted as ordinary own properties, not inherited ones.
+    var keyAccessCount = Object.create(null); // key -> access count (for heatmap)
+    var keyHits = Object.create(null);        // key -> hit count
+    var keyMisses = Object.create(null);      // key -> miss count
+    var keyFirstSeen = Object.create(null);   // key -> first access index
 
     var windowSize = Math.max(1, Math.floor(n / timelineWindows));
 
@@ -185,6 +187,22 @@
   }
 
   /**
+   * Lightweight hits-only run for async MRC batch computation.
+   * Skips latency arrays, per-key dictionaries, timeline buckets, and sorts.
+   * Returns just { capacity, hitRate, missRate } per capacity.
+   */
+  function runPolicyHitsOnly(policyName, capacity, trace) {
+    var cache = CachePolicies.create(policyName, capacity);
+    var hits = 0;
+    var n = trace.length;
+    for (var i = 0; i < n; i++) {
+      if (cache.access(trace[i]).hit) hits++;
+    }
+    var hitRate = n > 0 ? hits / n : 0;
+    return { capacity: capacity, hitRate: hitRate, missRate: 1 - hitRate };
+  }
+
+  /**
    * Compute a Miss Ratio Curve (MRC): hit rate at each capacity in a list.
    * Used for the Hit-Rate-vs-Capacity chart.
    */
@@ -192,6 +210,16 @@
     return capacities.map(function (cap) {
       var r = runPolicy(policyName, cap, trace, options);
       return { capacity: cap, hitRate: r.hitRate, missRate: r.missRate };
+    });
+  }
+
+  /**
+   * Compute MRC for a single policy using the lightweight hits-only loop.
+   * Used for async batched MRC computation in the UI.
+   */
+  function computeMRCHitsOnly(policyName, trace, capacities) {
+    return capacities.map(function (cap) {
+      return runPolicyHitsOnly(policyName, cap, trace);
     });
   }
 
@@ -210,7 +238,9 @@
     scanFrames: scanFrames,
     runPolicy: runPolicy,
     runAll: runAll,
+    runPolicyHitsOnly: runPolicyHitsOnly,
     computeMRC: computeMRC,
+    computeMRCHitsOnly: computeMRCHitsOnly,
     computeAllMRCs: computeAllMRCs,
     COST_MODEL: COST_MODEL,
   };

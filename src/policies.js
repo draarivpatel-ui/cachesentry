@@ -518,18 +518,33 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 6. S3-FIFO - Small/Main/Ghost three-queue scan-resistant eviction
-  //    Based on: "S3-FIFO: A Simple, Efficient, and Scan-Resistant Cache
-  //    Replacement Policy" (Yang et al., SOSP 2023)
+  // 6. S3-FIFO variant - Small/Main/Ghost three-queue scan-resistant eviction
   //
+  //    Reference paper: Yang et al., "FIFO Queues Are All You Need for Cache
+  //    Eviction" (SOSP 2023), Section 4.1 and Algorithm 1.
+  //
+  //    This is a VARIANT of S3-FIFO, not a faithful reimplementation. The
+  //    following implementation choices differ from the paper:
+  //
+  //    1. Frequency counter starts at 1 on insertion and increments without
+  //       a cap (the paper caps hits at 3 per Section 4.1).
+  //    2. Promotion from small to main preserves the accumulated frequency
+  //       (the paper clears moved access bits).
+  //    3. Ghost admission starts the frequency counter at 1 (the paper's
+  //       Algorithm 1 admits ghost hits with different counter semantics).
+  //    4. The ghost queue is bounded by total capacity (the paper sizes the
+  //       ghost queue like the main queue, i.e. ~90% of capacity; at
+  //       capacity 200 that means 180 ghost entries here vs the paper's
+  //       smaller bound).
+  //
+  //    Structure:
   //    - Small FIFO queue (10% of capacity): new keys enter here. Items are
   //      evicted quickly from small unless accessed a second time (freq>1),
   //      in which case they graduate to the Main queue.
   //    - Main FIFO queue (90%): items here have been accessed 2+ times.
   //      Evicted from main only when freq counter drops to 0. On each eviction
   //      sweep, keys with freq > 0 get a second chance: freq is decremented by
-  //      1 and the key is reinserted at the tail. Frequency is capped at 3
-  //      per the SOSP'23 paper.
+  //      1 and the key is reinserted at the tail.
   //    - Ghost queue: tracks recently evicted keys from small. A ghost hit
   //      promotes the key directly into Main on reinsertion.
   // ---------------------------------------------------------------------------
@@ -614,7 +629,10 @@
     if (capacity === 1) return createS3FIFOSingleSlot();
     const smallCap = Math.max(1, Math.floor(capacity * 0.1));
     const mainCap = capacity - smallCap;
-    const MAX_FREQ = 3; // SOSP'23: frequency counter capped at 3
+    // Variant choice: the small-queue frequency counter is uncapped (increments
+    // on every hit without bound). The main-queue counter is capped at 3.
+    // The SOSP'23 paper caps all counters at 3 and clears moved access bits.
+    const MAX_FREQ = 3;
 
     const small = [];        // FIFO queue of keys in small
     const smallFreq = new Map(); // key -> frequency count (while in small)
@@ -633,7 +651,9 @@
         const key = small[0];
         const f = smallFreq.get(key) || 0;
         if (f > 1) {
-          // Graduate to main (freq capped at MAX_FREQ per SOSP'23)
+          // Graduate to main. Variant choice: promotion preserves the
+          // accumulated frequency (capped at MAX_FREQ on entry to main).
+          // The SOSP'23 paper clears moved access bits instead.
           small.shift();
           smallFreq.delete(key);
           inSmall.delete(key);
@@ -653,6 +673,8 @@
         inSmall.delete(key);
         ghost.push(key);
         ghostSet.add(key);
+        // Variant choice: ghost queue bounded by total capacity.
+        // The SOSP'23 paper sizes the ghost queue like the main queue (~90%).
         while (ghost.length > capacity) {
           const g = ghost.shift();
           ghostSet.delete(g);
@@ -668,7 +690,7 @@
         const key = main[0];
         const f = mainFreq.get(key) || 0;
         if (f > 0) {
-          // Second chance per SOSP'23: decrement freq, reinsert at tail.
+          // Second chance: decrement freq, reinsert at tail.
           // Keys with freq > 0 survive one sweep; freq reaches 0 and the key
           // is evicted on the next sweep past it.
           main.shift();
@@ -696,7 +718,7 @@
         return { hit: true, evicted: null };
       }
 
-      // Hit in main (freq capped at MAX_FREQ = 3 per SOSP'23)
+      // Hit in main (freq capped at MAX_FREQ = 3)
       if (inMain.has(key)) {
         stats.hits++;
         const cur = mainFreq.get(key) || 0;
@@ -726,6 +748,7 @@
           if (e !== null && evicted === null) evicted = e;
         }
         main.push(key);
+        // Variant choice: ghost admission starts frequency at 1.
         mainFreq.set(key, 1);
         inMain.add(key);
       } else {
@@ -778,7 +801,7 @@
     FIFO: { create: createFIFO, label: 'FIFO', description: 'First In First Out - evicts the oldest-inserted key.' },
     CLOCK: { create: createCLOCK, label: 'CLOCK', description: 'Second-Chance - circular buffer with reference bits approximating LRU.' },
     ARC: { create: createARC, label: 'ARC', description: 'Adaptive Replacement Cache - self-tuning recency/frequency balance with ghost lists.' },
-    'S3-FIFO': { create: createS3FIFO, label: 'S3-FIFO', description: 'Small/Main/Ghost queues - scan-resistant modern eviction (SOSP 2023).' },
+    'S3-FIFO': { create: createS3FIFO, label: 'S3-FIFO', description: 'S3-FIFO variant - Small/Main/Ghost queues with uncapped small-queue frequency, frequency-preserving promotion, ghost admission at freq 1, and ghost queue bounded by total capacity. Inspired by Yang et al., "FIFO Queues Are All You Need for Cache Eviction" (SOSP 2023).' },
   };
 
   const policyNames = Object.keys(policies);

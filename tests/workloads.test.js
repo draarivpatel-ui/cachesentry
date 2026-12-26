@@ -317,6 +317,27 @@ describe('parseCustomTrace', () => {
     const keys = W.parseCustomTrace('get user:42\nGet product:99\nGET session:1');
     assert.deepStrictEqual(keys, ['user:42', 'product:99', 'session:1']);
   });
+
+  test('preserves WARN, foo, INFO as three distinct tokens (regression)', () => {
+    // Regression: the old parser filtered out WARN/INFO/ERROR/DEBUG tokens
+    // anywhere in the input, so "WARN,foo,INFO" yielded only ["foo"].
+    // Commands are now recognized only at the start of a line; all other
+    // tokens are preserved verbatim.
+    const keys = W.parseCustomTrace('WARN,foo,INFO');
+    assert.deepStrictEqual(keys, ['WARN', 'foo', 'INFO']);
+  });
+
+  test('rejects quoted CSV with a clear error message', () => {
+    assert.throws(
+      () => W.parseCustomTrace('"foo,bar","baz"'),
+      /Quoted CSV fields are not supported/
+    );
+  });
+
+  test('SET command with quoted value still extracts key correctly', () => {
+    const keys = W.parseCustomTrace('SET user:42 "hello world"');
+    assert.deepStrictEqual(keys, ['user:42']);
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -350,6 +350,16 @@ td.policy-name { font-weight: 600; }
   padding: 14px 18px;
   font-size: .92rem;
 }
+.recommendation-banner.results-stale {
+  border-left-color: var(--policy-clock);
+  opacity: 0.7;
+}
+.recommendation-banner.results-stale::after {
+  content: ' (stale - rerun to refresh)';
+  color: var(--policy-clock);
+  font-weight: 600;
+  font-size: .82rem;
+}
 .rec-policy { color: var(--accent); font-weight: 600; }
 .rec-detail { color: var(--muted); }
 .sizing-recommendation { background: var(--well); font-size: .85rem; }
@@ -439,6 +449,11 @@ td.policy-name { font-weight: 600; }
   select, input[type="number"], textarea { font-size: 1rem; }
   th, td { padding: 9px; }
   th:first-child, td:first-child { position: sticky; left: 0; background: var(--well); }
+
+  /* Mobile SVG legibility: bump chart label size so axis text is readable
+     on phone screens (was scaling to ~10px). */
+  .chart-label { font-size: 18px; }
+  .chart-card svg { min-height: 200px; }
 }
 @media (max-width: 370px) {
   .scope-key, .scan-timeline-head, .slot-label { flex-wrap: wrap; }

@@ -31,7 +31,7 @@ CacheSentry is a single-page web application that lets you:
 3. **Run all 6 eviction policies** simultaneously on the same trace
 4. **Compare results** - hit rate, miss rate, evictions, ghost hits, origin reads avoided, bytes saved, cost saved, modeled avg latency
 5. **Visualize** - SVG hit-rate timeline chart, miss ratio curve (MRC) with capacity ticks and sizing recommendation, and top-20 keys hit/miss stacked bar chart
-6. **Export** - JSON or Markdown report with recommendation banner and production config mapping
+6. **Export** - JSON or Markdown report with recommendation banner and related-policy context
 
 Everything runs **100% client-side**. No server, no external API calls, no telemetry. Works offline via service worker. Works from `file://` or any HTTP subpath. The default simulation auto-runs on page load so results are immediately visible.
 
@@ -44,7 +44,7 @@ Everything runs **100% client-side**. No server, no external API calls, no telem
 | **FIFO** | Insertion order | Evicts the oldest-inserted key |
 | **CLOCK** | Second-chance | Circular buffer with reference bits, approximates LRU |
 | **ARC** | Adaptive | Self-tuning recency/frequency balance with ghost lists (T1, T2, B1, B2) and adaptive parameter `p` (FAST 2003) |
-| **S3-FIFO** | Scan-resistant | Small (10%) / Main (90%) / Ghost queues; frequency counters capped at 3 prevent scan pollution (SOSP 2023) |
+| **S3-FIFO** | Scan-resistant | S3-FIFO **variant**: Small (10%) / Main (90%) / Ghost queues. Variant choices: uncapped small-queue frequency counter starting at 1, promotion preserves frequency, ghost admission starts at 1, ghost queue bounded by total capacity. Inspired by Yang et al., "FIFO Queues Are All You Need for Cache Eviction" (SOSP 2023) |
 
 ## The Workload Generators
 
@@ -55,8 +55,8 @@ Everything runs **100% client-side**. No server, no external API calls, no telem
 | **Zipfian Web API** | Skewed hot keys - a few keys get most requests (realistic web/API). Alpha controls skewness. |
 | **Database Full-Table Scan** | Periodic sequential scans flush the cache with one-time keys. LRU collapses; ARC and S3-FIFO resist. Scan interval clamped to >= 250. |
 | **Shifting Hotspot** | Working-set phase change mid-trace. Hot keys move to a disjoint range halfway through. |
-| **Thundering Herd / Stampede** | TTL expiry burst - cold keys flush the hot set between bursts, then all hot keys are re-requested at once, causing a real miss storm. |
-| **Custom Trace** | Paste your own key sequence, CSV, or Redis-style `GET key` logs. |
+| **Thundering Herd / Stampede** | Eviction-based expiry approximation - cold keys are streamed to evict the hot set between bursts, then all hot keys are re-requested. No time-based invalidation or parallel workers are simulated. |
+| **Custom Trace** | Paste simple delimited keys (one per line, comma-separated, or whitespace-separated) or Redis-style `GET key` command lines. Quoted CSV fields are rejected with a clear error. |
 
 All generators use a seeded PRNG (mulberry32) - same seed + same parameters always produces the identical trace.
 
@@ -109,7 +109,7 @@ Then open `http://localhost:8080` (or the subpath where you placed the files).
 ```bash
 npm test
 # Runs: node --test tests/
-# 224 deterministic unit tests across 4 test files
+# 241 deterministic unit tests across 4 test files
 ```
 
 ### Run Pre-Submission Checks
@@ -128,7 +128,7 @@ cachesentry-genhacks/
 ├── index.html              # Single-page app shell
 ├── styles.css              # Light/dark theme, responsive layout
 ├── manifest.webmanifest    # PWA manifest
-├── sw.js                   # Service worker (offline support, network-first HTML, cachesentry-v5)
+├── sw.js                   # Service worker (offline support, network-first HTML, cachesentry-v6)
 ├── .nojekyll               # GitHub Pages: serve all files
 ├── package.json            # npm test / npm run check
 ├── LICENSE                 # MIT License
@@ -152,17 +152,18 @@ cachesentry-genhacks/
 
 ## Testing
 
-`npm test` passed **224/224 tests** in 33 suites across four files. `npm run check` passed **3/3 stages** with 11 syntax checks, 19 files scanned for external URLs, seven local or data URI references and `.nojekyll` present.
+`npm test` passed **241/241 tests** in 36 suites across four files. `npm run check` passed **3/3 stages** with 11 syntax checks, 19 files scanned for external URLs, seven local or data URI references and `.nojekyll` present.
 
 Coverage includes
 
 - **Policy correctness**: hit/miss sequences, eviction order, capacity constraints, determinism, reset behavior
-- **LFU O(1) benchmark & differential tests**: n=100,000 / capacity=50,000 with >15,000 evictions completes in under 1 second (was 30.8s with the old O(capacity) scan); 0 hit/eviction mismatches vs reference O(n) LFU across capacities [1, 2, 3, 5, 10, 50]
+- **LFU O(1) timing benchmark**: n=100,000 accesses / capacity=50,000 with >10,000 evictions completes in under 1 second (was 30.8s with the old O(capacity) scan)
+- **LFU differential test** (separate from the benchmark): 2,000-request traces at capacities [1, 2, 3, 5, 10, 50] with 0 hit/eviction mismatches vs a reference O(n) LFU
 - **ARC internals**: T1/T2 promotion, B1/B2 ghost hits, adaptive `p` parameter (real-valued delta per Megiddo & Modha), canonical FAST 2003 Case IV `|T1|+|B1| <= c` and total `<= 2c` differential invariant tests with 0 violations and 0 mismatches, hand-computed reference traces
-- **S3-FIFO internals**: small/main/ghost queue behavior, graduation, ghost hit promotion, frequency capping at 3, second-chance with freq>0 decrement-and-reinsert (SOSP 2023), hand-computed reference traces
+- **S3-FIFO variant internals**: small/main/ghost queue behavior, graduation, ghost hit promotion, second-chance with freq>0 decrement-and-reinsert, hand-computed reference traces. The implementation is a documented variant of Yang et al., "FIFO Queues Are All You Need for Cache Eviction" (SOSP 2023) - see src/policies.js for the enumerated differences.
 - **CLOCK edge cases**: decimal capacity flooring regression
 - **Workload generators**: determinism, length, key distribution, skew properties, phase shifts, burst patterns, Zipf alpha=0 uniform distribution regression, scanInterval >= 250 clamp
-- **Custom trace parsing**: one-per-line, CSV, Redis-style logs, mixed formats, CRLF, empty input
+- **Custom trace parsing**: one-per-line, CSV, Redis-style command lines, mixed formats, CRLF, empty input, raw token preservation (WARN/INFO), quoted CSV rejection, prototype-key safety (__proto__/constructor/toString)
 - **Simulation engine**: metric correctness, cost model math, timeline windows, MRC monotonicity, top-K heatmap with per-key hit/miss split
 - **Integration**: scan resistance (ARC/S3-FIFO > LRU), all 1,001 race frames, T1/T2 membership, capacity limits and truncated scans, full pipeline (generate -> simulate -> MRC)
 - **Zero external URLs**: static scan of source files
@@ -180,7 +181,7 @@ Coverage includes
 - **Zero dependencies**: No frameworks, no build step, no external requests. Pure vanilla JS, HTML, CSS.
 - **Deterministic**: Same inputs always produce same outputs. Seeded PRNG for all workload generation.
 - **UMD-style modules**: Source files work in both browser (via `<script>` tags) and Node.js (via `require()`).
-- **Offline-first**: On HTTPS or localhost, the service worker uses network-first HTML and reads only its own `cachesentry-v5` cache. Local `file://` use needs no service worker.
+- **Offline-first**: On HTTPS or localhost, the service worker uses network-first HTML and reads only its own `cachesentry-v6` cache. Local `file://` use needs no service worker.
 - **Accessible**: Skip link, ARIA labels, keyboard navigation (Ctrl+Enter to run), reduced-motion support.
 - **Responsive**: The race, controls and charts adapt to narrow screens. The comparison table scrolls horizontally inside its frame.
 - **Honest metrics**: Latency clearly labeled as modeled (fixed cost model), not measured. Per-key hit/miss breakdown in top-K chart.
@@ -192,5 +193,5 @@ MIT License - see LICENSE file for details.
 ## Acknowledgments
 
 - ARC algorithm: Megiddo & Modha, "ARC: A Self-Tuning, Low Overhead Replacement Cache" (FAST 2003)
-- S3-FIFO algorithm: Yang et al., "S3-FIFO: A Simple, Efficient, and Scan-Resistant Cache Replacement Policy" (SOSP 2023)
+- S3-FIFO algorithm: Yang et al., "FIFO Queues Are All You Need for Cache Eviction" (SOSP 2023). This implementation is a documented variant; see src/policies.js for the enumerated differences from the paper.
 - CLOCK algorithm: Corbató, "A Paging Experiment with the Multics System" (1968)

@@ -19,36 +19,46 @@ All counts below were verified by running the commands in this repository.
 $ npm test
 # node --test tests/
 
-ℹ tests 224
-ℹ suites 33
-ℹ pass 224
+ℹ tests 241
+ℹ suites 36
+ℹ pass 241
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
 ```
 
-**Result: 224/224 tests pass (100%).**
+**Result: 241/241 tests pass (100%).**
 
 ### Test Breakdown by File
 
 | Test File | Tests | Coverage |
 |-----------|-------|----------|
 | `tests/policies.test.js` | 80 | All 6 eviction policies + cross-policy invariants + scan resistance + edge-case regressions + LFU O(1) benchmark & differential tests + canonical ARC FAST 2003 differential/invariant & hand-computed reference traces |
-| `tests/workloads.test.js` | 44 | PRNG, all 4 workload generators + custom trace import, custom trace parsing, registry + Zipf alpha=0 & scanInterval >= 250 regressions |
-| `tests/workloads-sim.test.js` | 57 | Workload+simulation integration, MRC monotonicity, zero-external-URL scan |
-| `tests/simulate.test.js` | 43 | Simulation engine, cost model, timeline, MRC, top-K heatmap, scan-race totals, occupancy snapshots, ARC T1/T2 split and trace boundaries |
-| **Total** | **224** | |
+| `tests/workloads.test.js` | 47 | PRNG, all 4 workload generators + custom trace import, custom trace parsing (raw token preservation, quoted CSV rejection), registry + Zipf alpha=0 & scanInterval >= 250 regressions |
+| `tests/workloads-sim.test.js` | 60 | Workload+simulation integration, MRC monotonicity, zero-external-URL scan, raw token preservation, quoted CSV rejection |
+| `tests/simulate.test.js` | 54 | Simulation engine, cost model, timeline, MRC, top-K heatmap, scan-race totals, occupancy snapshots, ARC T1/T2 split, prototype-key safety, guided narration accuracy, input validation |
+| **Total** | **241** | |
 
-### LFU Performance Benchmark
+### LFU Performance Benchmark (timing only)
 
 ```bash
-$ node -e "... benchmark ..."
-# LFU n=100,000 capacity=50,000 (15,260 evictions): regression test requires completion in under 1 second
+$ node --test tests/policies.test.js --test-name-pattern="benchmark"
+# LFU n=100,000 capacity=50,000 with >10,000 evictions: must complete in under 1 second
 # Previous O(capacity) scan implementation: 30.8s freeze
 ```
 
-**Result: O(1) bucketed LFU eliminates the 30.8s freeze. 100,000 accesses at capacity 50,000 with 15,260 evictions complete in under 1 second, with 0 hit/eviction mismatches against a reference O(n) LFU.**
+**Result: O(1) bucketed LFU eliminates the 30.8s freeze. 100,000 accesses at capacity 50,000 with >10,000 evictions complete in under 1 second.**
+
+### LFU Differential Test (separate from the benchmark)
+
+```bash
+$ node --test tests/policies.test.js --test-name-pattern="differential"
+# 2,000-request traces at capacities [1, 2, 3, 5, 10, 50]
+# Compared against a reference O(n) LFU implementation
+```
+
+**Result: 0 hit/eviction mismatches against a reference O(n) LFU across 2,000-request traces at capacities [1, 2, 3, 5, 10, 50].**
 
 ### Pre-Submission Checks
 
@@ -100,26 +110,30 @@ Offline-first cache eviction observability workbench - compare LRU, LFU, FIFO, C
 CacheSentry is a zero-dependency, offline-first web application for comparing cache eviction policies. It runs 6 deterministic eviction engines (LRU, LFU, FIFO, CLOCK, ARC, S3-FIFO) against 4 realistic workload trace generators plus custom Redis/text trace import (Zipfian web API, database full-table scan, shifting hotspot, thundering herd/stampede, custom paste) and visualizes the results with SVG charts - all client-side, with no external API calls.
 
 KEY FEATURES:
-- 6 eviction policies: LRU, LFU (O(1) bucketed), FIFO, CLOCK, ARC (adaptive with ghost lists, FAST 2003), S3-FIFO (scan-resistant, SOSP 2023)
-- 4 workload generators plus custom Redis/text trace import with seeded PRNG - fully deterministic and reproducible
-- SVG miss ratio curve (MRC) plotting true miss ratio (1 - hit rate) with capacity tick labels and knee-finder sizing recommendation
+- 6 eviction policies: LRU, LFU (O(1) bucketed), FIFO, CLOCK, ARC (adaptive with ghost lists, FAST 2003), S3-FIFO variant (scan-resistant, inspired by Yang et al. SOSP 2023)
+- 4 workload generators plus custom delimited trace import with seeded PRNG - fully deterministic and reproducible
+- SVG miss ratio curve (MRC) plotting true miss ratio (1 - hit rate) with capacity tick labels and smallest-sampled-capacity sizing recommendation
 - Hit-rate timeline charts
 - Top 20 keys hit/miss split stacked bar chart
-- Recommendation banner with real production config mapping (Redis allkeys-lru, ZFS ARC, etc.)
+- Recommendation banner with related-policy context (not production equivalents; Redis uses approximate LRU/LFU). Winner and recommendation are suppressed when policies tie.
 - Live cache slot strips show LRU losing every hot key during the first scan while ARC keeps 43 hot keys in T2. Scrub the history of 39 bursts, replay the trace or start a four-step walkthrough.
 - Over the same 10,000 requests with 200 slots per cache, LRU records 634 hits and ARC records 1,715. The difference saves 1,081 modeled origin reads.
-- JSON and Markdown report export with recommendation included
+- JSON and Markdown report export with recommendation included (exports disabled when results are stale)
 - Light/dark theme, responsive mobile layout
-- Offline app shell on HTTPS or localhost, with network-first HTML and cache lookups scoped to cachesentry-v5. Local file:// use needs no service worker.
+- Offline app shell on HTTPS or localhost, with network-first HTML and cache lookups scoped to cachesentry-v6. Local file:// use needs no service worker.
 - Zero external dependencies, zero external requests
 - Default simulation auto-runs on page load
 
 TECHNICAL HIGHLIGHTS:
-- 224 deterministic unit tests (100% pass rate) using Node.js built-in test runner
-- O(1) bucketed LFU: 100,000 accesses at capacity 50,000 (15,260 evictions) in under 1 second (was 30.8s freeze), 0 mismatches vs reference O(n) LFU
+- 241 deterministic unit tests (100% pass rate) using Node.js built-in test runner
+- O(1) bucketed LFU timing benchmark: 100,000 accesses at capacity 50,000 with >10,000 evictions in under 1 second (was 30.8s freeze)
+- LFU differential test (separate): 2,000-request traces at capacities [1, 2, 3, 5, 10, 50] with 0 mismatches vs reference O(n) LFU
 - Faithful ARC implementation per Megiddo & Modha FAST 2003 (real-valued p adaptation, exact Case IV invariants |T1|+|B1| <= c and total <= 2c with 0 violations and 0 mismatches)
-- Faithful S3-FIFO implementation per SOSP 2023 (freq>0 second chance, frequency capped at 3)
+- S3-FIFO variant with documented differences from Yang et al., "FIFO Queues Are All You Need for Cache Eviction" (SOSP 2023): uncapped small-queue frequency counter, frequency-preserving promotion, ghost admission at freq 1, ghost queue bounded by total capacity
 - Hand-computed reference trace tests for ARC and S3-FIFO
+- Guided walkthrough narrations verified against computed results by unit tests
+- Strict input validation: integer-only capacities and counts, domain bounds, stale-result detection
+- Prototype-key safe per-key accounting (__proto__, constructor, toString counted correctly)
 - Pre-submission check script: syntax validation + zero-external-URL scan + .nojekyll verification
 - UMD-style modules work in both browser and Node.js
 - Cost model: origin read = 2.0ms, cache hit = 0.05ms, 1KB/entry (clearly labeled as simulation)
@@ -136,7 +150,7 @@ Or open index.html in any modern browser - no build step, no server required.
 Or: npx serve . / python3 -m http.server / GitHub Pages (with .nojekyll)
 
 TEST IT:
-npm test       # 224 tests, 100% pass
+npm test       # 241 tests, 100% pass
 npm run check  # syntax + zero-external-URLs + .nojekyll
 ```
 
@@ -159,7 +173,7 @@ AI, Agentic Systems, Cybersecurity, and Dev Tools
 | `index.html` | Single-page app shell |
 | `styles.css` | Light/dark theme, responsive layout |
 | `manifest.webmanifest` | PWA manifest |
-| `sw.js` | Service worker for offline support (cachesentry-v5, network-first HTML, prefix-scoped deletion) |
+| `sw.js` | Service worker for offline support (cachesentry-v6, network-first HTML, prefix-scoped deletion) |
 | `.nojekyll` | GitHub Pages compatibility |
 | `package.json` | npm scripts (test, check) |
 | `LICENSE` | MIT License |
@@ -171,9 +185,9 @@ AI, Agentic Systems, Cybersecurity, and Dev Tools
 | `scripts/qa-inject.js` | Headless Chromium browser QA script |
 | `scripts/qa-harness.html` | Browser QA harness page |
 | `tests/policies.test.js` | 80 policy tests |
-| `tests/workloads.test.js` | 44 workload tests |
-| `tests/workloads-sim.test.js` | 57 integration tests |
-| `tests/simulate.test.js` | 43 simulation tests |
+| `tests/workloads.test.js` | 47 workload tests |
+| `tests/workloads-sim.test.js` | 60 integration tests |
+| `tests/simulate.test.js` | 54 simulation tests |
 | `README.md` | Documentation + AI disclosure |
 | `DEVPOST_SUBMISSION_PACK.md` | This file |
 
@@ -184,11 +198,11 @@ AI, Agentic Systems, Cybersecurity, and Dev Tools
 1. Open https://aariv.xyz/cachesentry/ (or `index.html` locally) in a browser
 2. Watch the race, then select **End of first scan**. At request 450, all 200 LRU slots hold scan rows. ARC has 157 rows in T1 and 43 hot keys in T2. Drag the playhead to explore the 1,001 snapshots or select **Replay the scan**.
 3. Select **Show me** to replay the scan and open the guided walkthrough. Use Next and Previous to move between four steps.
-   - Step 1: Full-table scan - LRU collapses (LRU row highlighted)
+   - Step 1: Full-table scan - LRU collapses (LRU row highlighted; LRU 634 vs ARC 1,715 hits)
    - Step 2: Same trace - S3-FIFO & ARC resist (both highlighted, MRC auto-computed with sizing recommendation)
-   - Step 3: Thundering herd - real miss storm (LRU vs LFU highlighted)
-   - Step 4: Zipfian baseline - all policies shine (control)
-4. Read the **recommendation banner** at the top of results (includes production config mapping)
+   - Step 3: Thundering herd - all six policies tie at 0 hits (eviction-based expiry approximation; no winner shown on tie)
+   - Step 4: Zipfian baseline - measured spread (LFU 7,392 vs FIFO 6,407 hits)
+4. Read the **recommendation banner** at the top of results (includes related-policy context; suppressed on ties)
 5. Try switching workloads manually using the dropdown
 6. Select **Run Simulation**, then **Compute MRC** for a sizing recommendation
 7. View the **Top 20 Keys (Hits vs Misses)** stacked bar chart
@@ -205,7 +219,7 @@ AI, Agentic Systems, Cybersecurity, and Dev Tools
 git clone <repo-url>
 cd cachesentry-genhacks
 
-# Run all tests (expect 224/224 pass)
+# Run all tests (expect 241/241 pass)
 npm test
 
 # Run pre-submission checks (expect all PASS)

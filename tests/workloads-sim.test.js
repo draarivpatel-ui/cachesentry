@@ -227,9 +227,35 @@ describe('Custom trace parsing', () => {
     assert.deepStrictEqual(keys, ['a', 'b', 'c']);
   });
 
-  test('skips log-level tokens', () => {
+  test('preserves raw tokens like WARN and INFO in plain delimited input', () => {
+    // Commands are only recognized at the start of a line. On plain delimited
+    // lines, every token is preserved verbatim, including WARN, INFO, GET, SET.
+    const keys = W.parseCustomTrace('WARN,foo,INFO');
+    assert.deepStrictEqual(keys, ['WARN', 'foo', 'INFO']);
+  });
+
+  test('preserves log-level tokens on non-command lines', () => {
+    // INFO and ERROR are not commands; lines not starting with a command keep
+    // all tokens including GET/SET used as data.
     const keys = W.parseCustomTrace('INFO GET user:1\nERROR GET user:2');
-    assert.deepStrictEqual(keys, ['user:1', 'user:2']);
+    assert.deepStrictEqual(keys, ['INFO', 'GET', 'user:1', 'ERROR', 'GET', 'user:2']);
+  });
+
+  test('rejects quoted CSV fields with a clear error', () => {
+    assert.throws(
+      () => W.parseCustomTrace('"foo,bar","baz,qux"'),
+      /Quoted CSV fields are not supported/
+    );
+    assert.throws(
+      () => W.parseCustomTrace('user:1,"quoted key"'),
+      /Quoted CSV fields are not supported/
+    );
+  });
+
+  test('allows quotes in command-line values (SET key "value")', () => {
+    // Command lines extract only the key; values may contain quotes.
+    const keys = W.parseCustomTrace('SET user:42 "hello world"');
+    assert.deepStrictEqual(keys, ['user:42']);
   });
 });
 

@@ -16,14 +16,16 @@
     'S3-FIFO': 'var(--policy-s3fifo)',
   };
 
-  // Real-world production cache equivalents for each policy
-  var PRODUCTION_MAPPING = {
-    'LRU': 'Redis maxmemory-policy allkeys-lru',
-    'LFU': 'Redis maxmemory-policy allkeys-lfu',
-    'FIFO': 'Memcached default (LRU-ish FIFO eviction)',
-    'CLOCK': 'Linux page cache / PostgreSQL clock-sweep',
-    'ARC': 'ZFS ARC / adaptive hybrid (Megiddo & Modha FAST 2003)',
-    'S3-FIFO': 'S3-FIFO (SOSP 2023) / Meta Pelikan / Twitter Twemcache',
+  // Related real-world policies for context only. These are NOT production
+  // equivalents: the simulated exact implementations cannot promise equivalent
+  // production results. Redis, for example, uses approximate LRU/LFU.
+  var RELATED_POLICY = {
+    'LRU': 'Related policy: Redis allkeys-lru (Redis uses approximate LRU)',
+    'LFU': 'Related policy: Redis allkeys-lfu (Redis uses approximate LFU)',
+    'FIFO': 'Related policy: simple queue-based eviction',
+    'CLOCK': 'Related policy: Linux page cache clock-sweep',
+    'ARC': 'Related policy: ZFS ARC (adaptive hybrid, Megiddo & Modha FAST 2003)',
+    'S3-FIFO': 'Related policy: S3-FIFO variant (Yang et al., SOSP 2023)',
   };
 
   var state = {
@@ -37,6 +39,8 @@
     demoRunning: false,
     demoStepIndex: 0,
     demoSteps: null,
+    resultsStale: false,
+    mrcComputeToken: 0,
   };
 
   // ---------------------------------------------------------------------------
@@ -143,6 +147,9 @@
         max: p.max,
       });
       if (p.step) input.setAttribute('step', p.step);
+      // Attach stale-tracking listeners to each dynamically created input
+      input.addEventListener('input', markResultsStale);
+      input.addEventListener('change', markResultsStale);
       group.appendChild(label);
       group.appendChild(input);
       container.appendChild(group);
@@ -169,19 +176,152 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Input validation (strict integer + domain checks)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Validate all inputs before generation. Returns null if valid, or an
+   * error message string if invalid. Enforces:
+   *   - All numeric inputs are finite, non-empty, and (except Zipf alpha)
+   *     strict integers.
+   *   - Capacity and counts are >= 1.
+   *   - For shifting hotspot: 2 * hotSize <= keySpace.
+   *   - Custom trace: non-empty after parsing, bound on request count.
+   */
+  function validateInputs() {
+    var name = $('workload-select').value;
+    var w = CacheWorkloads.workloads[name];
+
+    // Capacity must be a strict positive integer
+    var capInput = $('capacity-input');
+    var capRaw = capInput.value.trim();
+    if (capRaw === '') return 'Capacity is required.';
+    var capVal = Number(capRaw);
+    if (!isFinite(capVal)) return 'Capacity must be a finite number.';
+    if (!Number.isInteger(capVal)) return 'Capacity must be a whole number (got ' + capRaw + ').';
+    if (capVal < 1) return 'Capacity must be at least 1.';
+    if (capVal > 100000) return 'Capacity must be at most 100,000.';
+
+    // Per-workload param validation
+    for (var i = 0; i < w.params.length; i++) {
+      var p = w.params[i];
+      var input = $('param-' + p.name);
+      if (!input) continue;
+      var raw = input.value.trim();
+      if (raw === '') return p.label + ' is required.';
+      var val = Number(raw);
+      if (!isFinite(val)) return p.label + ' must be a finite number.';
+      // Zipf alpha is the only fractional numeric param
+      if (p.name !== 'alpha' && !Number.isInteger(val)) {
+        return p.label + ' must be a whole number (got ' + raw + ').';
+      }
+      if (p.min !== undefined && val < p.min) return p.label + ' must be at least ' + p.min + '.';
+      if (p.max !== undefined && val > p.max) return p.label + ' must be at most ' + p.max + '.';
+    }
+
+    // Shifting hotspot: require 2 * hotSize <= keySpace so the two phases
+    // occupy disjoint ranges within the key space.
+    if (name === 'shiftingHotspot') {
+      var ks = Number($('param-keySpace').value);
+      var hs = Number($('param-hotSize').value);
+      if (2 * hs > ks) {
+        return 'Shifting Hotspot requires 2 x Hot Set Size <= Key Space (got 2 x ' + hs + ' = ' + (2 * hs) + ' > ' + ks + ').';
+      }
+    }
+
+    // Custom trace: bound pasted request count
+    if (name === 'custom') {
+      var text = $('custom-trace-input').value;
+      if (!text || !text.trim()) return 'Custom trace is empty. Paste at least one key.';
+      var lineCount = text.split(/\r?\n/).filter(function (l) { return l.trim(); }).length;
+      if (lineCount > 100000) {
+        return 'Custom trace is too large (' + lineCount + ' lines). Maximum is 100,000 lines.';
+      }
+    }
+
+    return null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Stale-result tracking
+  // ---------------------------------------------------------------------------
+
+  function markResultsStale() {
+    if (!state.lastResults) return;
+    state.resultsStale = true;
+    var banner = $('recommendation-banner');
+    if (banner && !banner.hidden) {
+      banner.classList.add('results-stale');
+    }
+    var exportJson = $('export-json');
+    var exportMd = $('export-md');
+    if (exportJson) exportJson.disabled = true;
+    if (exportMd) exportMd.disabled = true;
+    showStatus('Inputs changed. Results are stale - rerun the simulation to refresh and re-enable exports.', true);
+  }
+
+  function clearStale() {
+    state.resultsStale = false;
+    var banner = $('recommendation-banner');
+    if (banner) banner.classList.remove('results-stale');
+    var exportJson = $('export-json');
+    var exportMd = $('export-md');
+    if (exportJson) exportJson.disabled = false;
+    if (exportMd) exportMd.disabled = false;
+  }
+
+  function attachStaleListeners() {
+    // Static controls only. Workload param inputs get listeners in
+    // renderWorkloadParams() since they are recreated on every workload change.
+    var controls = document.querySelectorAll(
+      '#workload-select, #capacity-input, #custom-trace-input'
+    );
+    controls.forEach(function (c) {
+      c.addEventListener('input', markResultsStale);
+      c.addEventListener('change', markResultsStale);
+    });
+  }
+
+  // ---------------------------------------------------------------------------
   // Simulation run
   // ---------------------------------------------------------------------------
 
   function runSimulation() {
+    // Validate all inputs before generation
+    var validationError = validateInputs();
+    if (validationError) {
+      showStatus(validationError, true);
+      return;
+    }
+
+    // Call reportValidity() on all inputs to surface native validation UI
+    var allInputs = document.querySelectorAll('#capacity-input, .workload-params input, #custom-trace-input');
+    allInputs.forEach(function (input) {
+      if (typeof input.reportValidity === 'function') input.reportValidity();
+    });
+
     var wp = collectParams();
-    var capacity = Math.max(1, Number($('capacity-input').value) || 200);
-    var trace = CacheWorkloads.workloads[wp.name].generate(wp.params);
+    var capacity = Number($('capacity-input').value);
+    var trace;
+    try {
+      trace = CacheWorkloads.workloads[wp.name].generate(wp.params);
+    } catch (e) {
+      showStatus('Trace generation failed: ' + e.message, true);
+      return;
+    }
 
     if (trace.length === 0) {
       showStatus('Trace is empty. Please configure the workload or paste a custom trace.', true);
       return;
     }
 
+    // Bound total request count
+    if (trace.length > 100000) {
+      showStatus('Trace too large (' + trace.length + ' requests). Maximum is 100,000.', true);
+      return;
+    }
+
+    clearStale();
     state.lastTrace = trace;
     state.lastWorkloadName = wp.name;
     state.lastCapacity = capacity;
@@ -207,11 +347,32 @@
   }
 
   function computeMRC() {
-    if (!state.lastTrace) {
-      showStatus('Run a simulation first.', true);
+    // Recompute from current validated controls, not stale state.
+    var validationError = validateInputs();
+    if (validationError) {
+      showStatus(validationError, true);
       return;
     }
-    var capacity = state.lastCapacity;
+
+    var wp = collectParams();
+    var capacity = Number($('capacity-input').value);
+    var trace;
+    try {
+      trace = CacheWorkloads.workloads[wp.name].generate(wp.params);
+    } catch (e) {
+      showStatus('Trace generation failed: ' + e.message, true);
+      return;
+    }
+    if (trace.length === 0) {
+      showStatus('Trace is empty. Cannot compute MRC.', true);
+      return;
+    }
+
+    // Update lastTrace/lastCapacity so exports reflect the current run
+    state.lastTrace = trace;
+    state.lastWorkloadName = wp.name;
+    state.lastCapacity = capacity;
+
     var capacities = [];
     for (var f = 0.1; f <= 2.01; f += 0.19) {
       capacities.push(Math.max(1, Math.round(capacity * f)));
@@ -219,10 +380,74 @@
     // Deduplicate
     capacities = capacities.filter(function (v, i, a) { return a.indexOf(v) === i; });
 
-    var mrcs = CacheSim.computeAllMRCs(CachePolicies.policyNames, state.lastTrace, capacities, { timelineWindows: 1 });
+    var mrcs = CacheSim.computeAllMRCs(CachePolicies.policyNames, trace, capacities, { timelineWindows: 1 });
     state.lastMRCs = { capacities: capacities, data: mrcs };
     renderMRCChart(state.lastMRCs);
     renderSizingRecommendation(state.lastMRCs);
+  }
+
+  /**
+   * Non-blocking MRC computation for the Inspect button.
+   * Computes curve points asynchronously in small batches using a lightweight
+   * hits-only loop. Discards stale work if a new run starts (via token).
+   * @param {string[]} trace - the trace to compute MRCs on
+   * @param {number} capacity - base capacity for sampling
+   * @param {function} onDone - callback when all batches complete
+   */
+  function computeMRCAsync(trace, capacity, onDone) {
+    var token = ++state.mrcComputeToken;
+    var capacities = [];
+    for (var f = 0.1; f <= 2.01; f += 0.19) {
+      capacities.push(Math.max(1, Math.round(capacity * f)));
+    }
+    capacities = capacities.filter(function (v, i, a) { return a.indexOf(v) === i; });
+
+    var policyNames = CachePolicies.policyNames;
+    var data = {};
+    policyNames.forEach(function (n) { data[n] = []; });
+
+    // Build a flat work list: one task per (policy, capacity) pair
+    var tasks = [];
+    policyNames.forEach(function (name) {
+      capacities.forEach(function (cap) {
+        tasks.push({ policy: name, capacity: cap });
+      });
+    });
+
+    var BATCH_SIZE = 6; // one capacity per policy per batch
+    var cursor = 0;
+
+    function processBatch() {
+      // Discard stale work if a newer run started
+      if (token !== state.mrcComputeToken) return;
+
+      var end = Math.min(cursor + BATCH_SIZE, tasks.length);
+      for (var i = cursor; i < end; i++) {
+        var t = tasks[i];
+        var point = CacheSim.runPolicyHitsOnly(t.policy, t.capacity, trace);
+        data[t.policy].push(point);
+      }
+      cursor = end;
+
+      if (cursor < tasks.length) {
+        // Yield to the event loop so the UI stays responsive
+        setTimeout(processBatch, 0);
+      } else {
+        // All done - sort each policy's points by capacity and render
+        policyNames.forEach(function (n) {
+          data[n].sort(function (a, b) { return a.capacity - b.capacity; });
+        });
+        if (token === state.mrcComputeToken) {
+          state.lastMRCs = { capacities: capacities, data: data };
+          renderMRCChart(state.lastMRCs);
+          renderSizingRecommendation(state.lastMRCs);
+          if (onDone) onDone();
+        }
+      }
+    }
+
+    // Start async processing
+    setTimeout(processBatch, 0);
   }
 
   // ---------------------------------------------------------------------------
@@ -240,6 +465,21 @@
     if (!results || results.length === 0) return null;
     var sorted = results.slice().sort(function (a, b) { return b.hitRate - a.hitRate; });
     var winner = sorted[0];
+
+    // Detect a tie: if the top two policies have identical hit rates, suppress
+    // winner and production recommendations entirely.
+    var isTie = sorted.length > 1 && Math.abs(sorted[0].hitRate - sorted[1].hitRate) < 1e-12;
+    if (isTie) {
+      // Check if ALL policies tie (complete tie)
+      var allTie = sorted.every(function (r) { return Math.abs(r.hitRate - sorted[0].hitRate) < 1e-12; });
+      return {
+        isTie: true,
+        allTie: allTie,
+        tiedPolicies: sorted.filter(function (r) { return Math.abs(r.hitRate - sorted[0].hitRate) < 1e-12; }).map(function (r) { return r.policy; }),
+        tiedHitRate: sorted[0].hitRate,
+      };
+    }
+
     var lru = null;
     results.forEach(function (r) { if (r.policy === 'LRU') lru = r; });
     var baseline = lru || sorted[sorted.length - 1];
@@ -248,16 +488,28 @@
       ? ((baseline.avgLatencyMs - winner.avgLatencyMs) / baseline.avgLatencyMs) * 100
       : 0;
     return {
+      isTie: false,
       winner: winner.policy,
       baseline: baseline.policy,
       hitDeltaPts: hitDelta,
       latencyDeltaPct: latDelta,
-      productionConfig: PRODUCTION_MAPPING[winner.policy] || '',
+      relatedPolicy: RELATED_POLICY[winner.policy] || '',
     };
   }
 
   function recommendationText(rec) {
     if (!rec) return '';
+    if (rec.isTie) {
+      if (rec.allTie) {
+        return 'All ' + rec.tiedPolicies.length + ' policies tie at ' +
+          (rec.tiedHitRate * 100).toFixed(2) + '% hit rate on this trace. ' +
+          'No winner: the reuse distance defeats every policy equally. ' +
+          'No production recommendation is made when policies tie.';
+      }
+      return 'Tie between ' + rec.tiedPolicies.join(', ') + ' at ' +
+        (rec.tiedHitRate * 100).toFixed(2) + '% hit rate. ' +
+        'No production recommendation is made when policies tie.';
+    }
     var parts = [];
     parts.push('Best for this trace: ' + rec.winner);
     if (rec.hitDeltaPts > 0.05) {
@@ -283,10 +535,10 @@
     banner.innerHTML = '';
     var main = el('span', { className: 'rec-policy', textContent: recommendationText(rec) });
     banner.appendChild(main);
-    if (rec.productionConfig) {
+    if (!rec.isTie && rec.relatedPolicy) {
       var prod = el('span', {
         className: 'rec-detail',
-        textContent: '  Production equivalent: ' + rec.productionConfig,
+        textContent: '  ' + rec.relatedPolicy,
       });
       banner.appendChild(prod);
     }
@@ -447,9 +699,10 @@
   }
 
   /**
-   * Knee-finder: compute a concrete sizing recommendation from MRC data.
-   * Scans all policies to find the smallest capacity reaching >= 95% hit rate.
-   * If no policy reaches 95%, reports the best achieved hit rate and its capacity.
+   * Sizing recommendation from sampled MRC data.
+   * Reports the smallest SAMPLED capacity reaching >= 95% hit rate.
+   * This is NOT claimed as the exact minimum across unsampled capacities.
+   * If no sampled point reaches 95%, reports the best achieved hit rate.
    */
   function renderSizingRecommendation(mrcData) {
     var container = $('mrc-sizing');
@@ -487,14 +740,15 @@
 
     var sizingText = '';
     if (bestKnee) {
-      sizingText = 'Sizing decision: minimum capacity for >= ' + (TARGET * 100) + '% hit rate is ' +
+      sizingText = 'Sizing: smallest sampled capacity reaching >= ' + (TARGET * 100) + '% hit rate is ' +
         bestKnee.capacity.toLocaleString() + ' entries using ' + bestKnee.policy +
-        (PRODUCTION_MAPPING[bestKnee.policy] ? ' (' + PRODUCTION_MAPPING[bestKnee.policy] + ')' : '');
+        ' (sampled points only; not the exact minimum across unsampled capacities)' +
+        (RELATED_POLICY[bestKnee.policy] ? ' - ' + RELATED_POLICY[bestKnee.policy] : '');
     } else if (bestOverall) {
-      sizingText = 'Sizing decision: best achieved hit rate is ' + (bestOverall.hitRate * 100).toFixed(1) +
+      sizingText = 'Sizing: best sampled hit rate is ' + (bestOverall.hitRate * 100).toFixed(1) +
         '% at ' + bestOverall.capacity.toLocaleString() + ' entries using ' + bestOverall.policy +
-        ' (target ' + (TARGET * 100) + '% not reached in scanned range)' +
-        (PRODUCTION_MAPPING[bestOverall.policy] ? ' (' + PRODUCTION_MAPPING[bestOverall.policy] + ')' : '');
+        ' (target ' + (TARGET * 100) + '% not reached at any sampled capacity)' +
+        (RELATED_POLICY[bestOverall.policy] ? ' - ' + RELATED_POLICY[bestOverall.policy] : '');
     }
 
     container.textContent = sizingText;
@@ -572,6 +826,10 @@
 
   function exportJSON() {
     if (!state.lastResults) return;
+    if (state.resultsStale) {
+      showStatus('Results are stale. Rerun the simulation before exporting.', true);
+      return;
+    }
     var report = {
       tool: 'CacheSentry',
       version: '1.1.0',
@@ -607,6 +865,10 @@
 
   function exportMarkdown() {
     if (!state.lastResults) return;
+    if (state.resultsStale) {
+      showStatus('Results are stale. Rerun the simulation before exporting.', true);
+      return;
+    }
     var rec = state.lastRecommendation || computeRecommendation(state.lastResults);
     var lines = [];
     lines.push('# CacheSentry Simulation Report');
@@ -622,9 +884,9 @@
       lines.push('## Recommendation');
       lines.push('');
       lines.push('**' + recommendationText(rec) + '**');
-      if (rec.productionConfig) {
+      if (!rec.isTie && rec.relatedPolicy) {
         lines.push('');
-        lines.push('Production equivalent: `' + rec.productionConfig + '`');
+        lines.push(rec.relatedPolicy);
       }
       lines.push('');
     }
@@ -711,7 +973,20 @@
     const frame = race.frames[position];
     const { requests, lru, arc, recency, t1, t2 } = frame;
     const scale = Math.max(race.lruHits, race.arcHits, 1);
-    $('saved-number').textContent = formatInteger(arc - lru);
+
+    // At the first-scan pause (request 450), both policies have 157 hits so the
+    // cumulative saved-reads number reads 0. Show the crisp differentiator
+    // instead: ARC keeps 43 hot keys in T2 while LRU holds zero. Restore the
+    // cumulative saved-reads count at every other frame.
+    const isFirstScanPause = race.firstEnd !== undefined && position === race.firstEnd;
+    if (isFirstScanPause && t2.hot > 0) {
+      $('saved-number').textContent = formatInteger(t2.hot);
+      $('scan-race-saved').querySelector('span:last-child').textContent = ' hot keys kept by ARC';
+    } else {
+      $('saved-number').textContent = formatInteger(arc - lru);
+      $('scan-race-saved').querySelector('span:last-child').textContent = ' fewer origin reads with ARC';
+    }
+
     $('scan-race-lru-count').textContent = formatInteger(lru) + ' hits';
     $('scan-race-arc-count').textContent = formatInteger(arc) + ' hits';
     $('scan-race-lru-fill').style.transform = 'scaleX(' + lru / scale + ')';
@@ -844,7 +1119,7 @@
     return [
       {
         title: 'Step 1: Full-Table Scan - LRU Collapses',
-        desc: 'Every 250 requests, the database reads 200 rows in sequence. Select “End of first scan” to see those rows fill every LRU slot. The next hot key needs an origin read.',
+        desc: 'Every 250 requests, the database reads 200 rows in sequence. Select "End of first scan" to see those rows fill every LRU slot. The next hot key needs an origin read. On this trace LRU records 634 hits while ARC records 1,715.',
         workload: 'fullTableScan',
         params: { seed: 42, n: 10000, keySpace: 5000, hotSetSize: 50, scanInterval: 250 },
         capacity: 200,
@@ -852,7 +1127,7 @@
       },
       {
         title: 'Step 2: Same Trace - S3-FIFO & ARC Resist',
-        desc: 'ARC admits new rows into T1. Repeated accesses move keys to T2, which retains 43 hot keys through the first scan. S3-FIFO filters one-time reads through a small queue. Compare their hit rates below.',
+        desc: 'ARC admits new rows into T1. Repeated accesses move keys to T2, which retains 43 hot keys through the first scan. The S3-FIFO variant filters one-time reads through a small queue. On this trace: LRU 634, LFU 1,713, FIFO 635, CLOCK 636, ARC 1,715, S3-FIFO 1,699 hits. ARC leads LFU by only two hits; do not read this as broad ARC dominance.',
         workload: 'fullTableScan',
         params: { seed: 42, n: 10000, keySpace: 5000, hotSetSize: 50, scanInterval: 250 },
         capacity: 200,
@@ -860,16 +1135,16 @@
         computeMRC: true,
       },
       {
-        title: 'Step 3: Thundering Herd - Real Miss Storm',
-        desc: 'A TTL expiry stampede: between bursts, cold keys flush the hot set from the cache (simulating simultaneous expiry). When the next burst hits, every hot key request is a real miss. Watch the timeline - recency-based policies like LRU and FIFO suffer a miss wall each cycle, while frequency-aware policies absorb the storm.',
+        title: 'Step 3: Thundering Herd - All Policies Tie at Zero',
+        desc: 'An eviction-based expiry approximation: between bursts, cold keys are streamed to evict the hot set from a capacity-limited cache. This generator approximates expiry through evictions only; it uses no time-based expiry and models no parallel request workers. On this deterministic trace (seed 42, 10,000 requests, key space 500, hot set 80, expiry interval 400, capacity 200), all six policies record 0 hits out of 10,000. The reuse distance - 420 distinct cold keys between bursts against a 200-slot cache - defeats every policy equally. All six tie at 0%, so no winner and no production recommendation is shown.',
         workload: 'stampede',
         params: { seed: 42, n: 10000, keySpace: 500, hotSize: 80, expiryInterval: 400 },
         capacity: 200,
         highlight: ['LRU', 'LFU'],
       },
       {
-        title: 'Step 4: Zipfian Baseline - All Policies Shine',
-        desc: 'A realistic Zipfian web API workload with no scans or stampedes. All six policies perform well because the hot set fits comfortably in cache. This is the baseline: the differences between policies only emerge under stress (Steps 1-3). Use this as the control when evaluating the scan and stampede results.',
+        title: 'Step 4: Zipfian Baseline - Measured Spread',
+        desc: 'A realistic Zipfian web API workload with no scans or stampedes. The hot set fits comfortably in cache, so all six policies perform well - but they are not equal. Measured on this exact trace (seed 42, 10,000 requests, key space 1,000, alpha 1.0, capacity 200): LFU leads with 7,392 hits, ARC 7,231, S3-FIFO 7,174, LRU 6,921, CLOCK 6,802, FIFO 6,407. The spread between best (LFU 7,392) and worst (FIFO 6,407) is 985 hits. Differences between policies emerge under stress and under skew.',
         workload: 'zipfian',
         params: { seed: 42, n: 10000, keySpace: 1000, alpha: 1.0 },
         capacity: 200,
@@ -944,8 +1219,18 @@
     executeDemoStep(0);
 
     initRace(scanRacePlayback.data);
-    $('demo-banner').scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
-    narration.focus({ preventScroll: true });
+
+    // On mobile (narrow screens), scroll the narration + Next button into view
+    // so the user sees the walkthrough text and can advance without hunting.
+    // On desktop, scroll to the demo banner (race) as before.
+    var isNarrow = window.matchMedia && window.matchMedia('(max-width: 620px)').matches;
+    if (isNarrow) {
+      narration.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
+      narration.focus({ preventScroll: true });
+    } else {
+      $('demo-banner').scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
+      narration.focus({ preventScroll: true });
+    }
   }
 
   function demoNext() {
@@ -958,7 +1243,7 @@
       if (narrationBox) {
         narrationBox.innerHTML = '';
         narrationBox.appendChild(el('strong', { textContent: 'Demo complete. ' }));
-        narrationBox.appendChild(document.createTextNode('Use the controls above to explore other workloads, adjust capacity, compute MRCs, or export reports.'));
+        narrationBox.appendChild(document.createTextNode('Use the controls below to explore other workloads, adjust capacity, compute MRCs, or export reports.'));
       }
       var counter = $('demo-step-counter');
       if (counter) counter.textContent = 'All ' + state.demoSteps.length + ' steps complete';
@@ -983,15 +1268,37 @@
 
 
   function inspectScanPolicies() {
-    state.demoSteps = buildDemoSteps();
-    executeDemoStep(0);
-    $('demo-narration').hidden = true;
-    computeMRC();
-
+    // Scroll and paint the results panel FIRST so the click feels instant.
+    // The heavy simulation and MRC computation are deferred to after paint.
     var results = $('results');
     results.classList.add('inspect-focus');
     results.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
     results.focus({ preventScroll: true });
+    $('demo-narration').hidden = true;
+
+    // Show a placeholder in the MRC chart while curves compute async.
+    var mrcChart = $('mrc-chart');
+    mrcChart.innerHTML = '';
+    mrcChart.setAttribute('viewBox', '0 0 480 280');
+    mrcChart.appendChild(svgEl('text', {
+      x: 240, y: 140, 'text-anchor': 'middle', class: 'chart-label',
+      textContent: 'Computing miss ratio curves...',
+    }));
+
+    // Defer the heavy work to after the browser has painted the scroll.
+    // This keeps click-to-paint latency well under 100ms.
+    requestAnimationFrame(function () {
+      setTimeout(function () {
+        state.demoSteps = buildDemoSteps();
+        executeDemoStep(0);
+
+        // Then compute the 66 MRC curve points asynchronously in small batches
+        // using a lightweight hits-only loop. Stale work is discarded on new runs.
+        var trace = state.lastTrace;
+        var capacity = state.lastCapacity;
+        computeMRCAsync(trace, capacity);
+      }, 0);
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -1011,6 +1318,7 @@
   function init() {
     initTheme();
     initWorkloadSelect();
+    attachStaleListeners();
 
     $('run-sim').addEventListener('click', function () {
       state.lastHighlight = null;
